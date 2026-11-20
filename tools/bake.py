@@ -17,6 +17,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build import STOP_PLAY  # noqa: E402
 from ue_mcp import Client  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -65,11 +66,34 @@ def shape_map(data: dict) -> dict:
     }
 
 
+# The struct each list or map of a MapData holds (a vertex or a polygon point is a Vector2D).
+MAP_STRUCTS = {"sectors": "Sector", "sides": "Side", "lines": "Line", "nodes": "Node", "segs": "Seg",
+               "leaves": "Leaf", "polygons": "Polygon", "things": "Thing", "textures": "TexSize",
+               "sprites": "SpriteInfo"}
+
 EDITOR = '''
 import json
 with open(FILE, encoding="utf-8") as handle:
     jobs = json.load(handle)
 EAL = unreal.EditorAssetLibrary
+types = {}
+
+
+def struct_value(item, name):
+    """A struct of the sources made from its JSON object; {"X", "Y"} is a Vector2D."""
+    if set(item) == {"X", "Y"}:
+        return unreal.Vector2D(item["X"], item["Y"])
+    if name not in types:
+        uds = unreal.load_object(None, "/Game/DoomBP/structs/" + name + "." + name)
+        types[name] = unreal.get_type_from_struct(uds)
+    made = types[name]()
+    for key, field in item.items():
+        if isinstance(field, list) and field and isinstance(field[0], dict):
+            field = [struct_value(v, "") for v in field]
+        made.set_editor_property(key, field)
+    return made
+
+
 done = []
 for job in jobs:
     path = job["folder"] + "/" + job["name"]
@@ -80,7 +104,19 @@ for job in jobs:
     ref = {"refPath": path + "." + job["name"]}
     with open(job["values"], encoding="utf-8") as handle:
         values = handle.read()
-    await call_tool("EditorToolset.ObjectToolset.SetProperties", instance=ref, values=values)
+    if job.get("structs"):
+        # Set from editor Python: the object tool takes minutes for a large map.
+        asset = unreal.load_asset(path)
+        for key, field in json.loads(values).items():
+            kind = job["structs"].get(key, "")
+            if isinstance(field, list) and field and isinstance(field[0], dict):
+                field = [struct_value(v, kind) for v in field]
+            elif isinstance(field, dict) and kind:
+                field = {k: struct_value(v, kind) for k, v in field.items()}
+            asset.set_editor_property(key, field)
+            await asyncio.sleep(0)
+    else:
+        await call_tool("EditorToolset.ObjectToolset.SetProperties", instance=ref, values=values)
     EAL.save_asset(path, only_if_is_dirty=False)
     done.append(job["name"])
     await asyncio.sleep(0)
@@ -137,8 +173,10 @@ def main(argv: list[str]) -> int:
         file = out / f"{marker}.json"
         file.write_text(json.dumps(shape_map(data)), encoding="utf-8")
         jobs.append({"folder": f"/Game/{content}/bp", "name": marker,
-                     "class": "/Game/DoomBP/MapData.MapData_C", "values": str(file)})
+                     "class": "/Game/DoomBP/MapData.MapData_C", "values": str(file), "structs": MAP_STRUCTS})
     client = Client()
+    # During Play-In-Editor `does_asset_exist` misses the assets already baked, and creating them again fails.
+    client.python(STOP_PLAY)
     for start in range(0, len(jobs), 4):
         batch = out / "jobs.json"
         batch.write_text(json.dumps(jobs[start : start + 4]), encoding="utf-8")
