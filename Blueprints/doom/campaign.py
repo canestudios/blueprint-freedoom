@@ -387,6 +387,8 @@ def load_game(mode: DoomHangarMode, slot: int) -> bool:
         return False
     load_level(mode, state.map, state.skill)
     ps = mode.primary()
+    # Powerups are kept as expiry times on the level clock, so the clock is restored before them.
+    mode.elapsed = state.elapsed
     apply_inventory(ps, state.inventory)
     ps.keys = set(state.keys)
     ps.key_kinds = state.key_kinds
@@ -396,7 +398,6 @@ def load_game(mode: DoomHangarMode, slot: int) -> bool:
     ps.flash_variant = state.flash_variant
     ps.pickup_flash = state.pickup_flash
     ps.berserk_flash = state.berserk_flash
-    mode.elapsed = state.elapsed
     ps.cooldown = state.cooldown
     mode.kills = state.kills
     mode.item_count = state.item_count

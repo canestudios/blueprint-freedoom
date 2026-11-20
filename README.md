@@ -233,6 +233,12 @@ ends in the same state on all three sides in every run: kills, monsters' health,
 monsters' positions to within 0.1 map unit (the editor and cooked runs end with every monster at most 0.081 map
 units from the Python runs').
 
+Two fixes came out of the port and went into both games afterwards (the Python game's are on its branch
+`t3/blueprint-benchmark`): a monster's tick read two positions it never used, and loading a save lost the
+powerups' remaining time. [Measured again with them](bench/results/2026-11-20-game-cooked-after-fixes.md), all
+53 checksums still agree and the frame takes 0.752 ms in Python, 7.300 ms in the editor and 1.412 ms cooked
+(the monsters' ticks 0.511, 4.392 and 0.884 ms).
+
 The Python side is not a packaged game either: it runs in the editor's executable in `-game` mode. A few of the
 functions run once by the same runner in an uncooked `UnrealEditor-Cmd.exe -game` came out between the editor
 and the cooked figures (`empty` 0.42 us, `targets` 208 us, `think` 21 us a call), so not all of the editor's

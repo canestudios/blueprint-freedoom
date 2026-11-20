@@ -935,6 +935,14 @@ put(ps, "dead", True)
 check("a dead marine cannot save", not libcall("campaign", "save_game", mode, 1)
       and get(mode, "notice") == "START A GAME BEFORE SAVING", get(mode, "notice"))
 put(ps, "dead", False)
+# A powerup is kept as an expiry time on the level clock: one saved far into a level keeps its seconds.
+put(mode, "elapsed", 100.0)
+call(ps, "set_power", 0, 30.0)
+libcall("campaign", "save_game", mode, 4)
+libcall("campaign", "load_game", mode, 4)
+ps = call(mode, "primary")
+check("a powerup survives a load", abs(call(ps, "power", 0) - 30.0) < 1.0, call(ps, "power", 0))
+call(ps, "set_power", 0, 0.0)
 # The autosave at level start: the next map after an exit is saved to slot 0; after an episode's last map,
 # the ending.
 put(mode, "won", True)

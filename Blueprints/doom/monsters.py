@@ -446,7 +446,6 @@ class DoomDemon(Character):
         self.clock += delta_seconds
         if self.grudge > 0:
             self.grudge = max(0.0, self.grudge - delta_seconds)
-        x, y = xy(self)
         if self.dead and self.gibbed:
             self.image("POL5A0")  # gibs can still come back on Nightmare, below
             if (
