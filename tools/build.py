@@ -265,7 +265,7 @@ def main(argv: list[str]) -> int:
         plan["signatures"] = []
         plan["bodies"] = [b for b in plan["bodies"] if state.get(b["label"]) != b["hash"]]
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
-    client = Client()
+    client = Client(timeout=3600)  # a phase of a full rebuild can take more than ten minutes
     # Assets cannot be rebuilt while a Play-In-Editor session uses them.
     client.python(STOP_PLAY)
     failed = False
