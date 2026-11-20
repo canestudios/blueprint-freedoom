@@ -18,7 +18,8 @@ passes. What is here today:
 | Data layer: structs, tables, baked maps | done |
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
-| Benchmarks against the Python game | 46 functions and a whole-frame scene, all results equal |
+| Benchmarks against the Python game | 46 functions and a whole-frame scene, all results equal, in the editor and in a packaged game |
+| Packaging (Win64, launcher engine, no C++) | works (`bench/run_cooked.py` packages into `Saved/StagedBuilds`) |
 | Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
 | Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
 | Monsters: waking, hunting, attacks, infighting | ported, runs |
@@ -74,6 +75,23 @@ python tools/ue_mcp.py stop
 
 The project's default game mode, `DoomGame`, starts E1M1: press Play in the editor.
 
+### Packaging
+
+The launcher engine packages the project with its precompiled `UnrealGame`, compiling no C++, as long as the
+project's code plugins for a game target are exactly the engine's default ones (UnrealBuildTool,
+`RequiresTempTargetForCodePlugin` in `NativeProjects.cs`; otherwise it wants a code target built for the project).
+Hence, in `BlueprintDoom.uproject`: the engine plugins that are on by default stay on (no
+`DisableEnginePluginsByDefault`), no plugin outside that set is enabled, and `ModelContextProtocol` and `Cascade`,
+which are on by default and have runtime modules, are not limited to the editor target. `Fab` is turned off: it is
+on by default, but its module is missing from the launcher install, which fails the cook (it is editor-only, so the
+rule does not see it).
+
+```powershell
+python bench/run_cooked.py --package-only   # cook, stage and pak a Win64 Development build into Saved/StagedBuilds
+```
+
+The package contains the Freedoom data cooked from `Content/FreedoomLocal`: it stays in `Saved`, never shared.
+
 ## Test
 
 ```powershell
@@ -90,14 +108,16 @@ Blueprint script errors. The docstring lists what is adapted or left out, and wh
 ## Benchmark
 
 The same work is timed in both games: the port's Blueprint functions against the Python game's own functions
-(unrealpy-freedoom, untouched), then whole frames of one scripted scene. Both sides get the same inputs and
-return a checksum of what they computed; a checksum that differs fails the comparison, so the benchmark is
-also the parity test of the port.
+(unrealpy-freedoom, untouched), then whole frames of one scripted scene. The Blueprints run twice: in the editor,
+and in a packaged (cooked) game. Every side gets the same inputs and returns a checksum of what it computed; a
+checksum that differs from Python's fails the comparison, so the benchmark is also the parity test of the port.
 
 ```powershell
 python bench/run_python.py                                        # the Python side (about a minute)
 python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=60   # an editor that steps by a fixed 1/60 s
-python bench/blueprint_bench.py                                   # the Blueprint side, in Play-In-Editor (about 3 minutes)
+python bench/blueprint_bench.py                                   # the Blueprints in Play-In-Editor (about 3 minutes)
+python tools/ue_mcp.py stop
+python bench/run_cooked.py                                        # the Blueprints in the packaged game (about a minute, plus packaging)
 python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
 ```
 
@@ -111,43 +131,64 @@ python bench/compare.py --save                                    # Saved/bench/
   mode, 600 frames of 1/60 s, five runs. The engine is paused and the benchmark calls the game's ticks itself
   (the game mode, the monsters, every other actor whose tick is enabled, the marine), timing them; only the
   character movement keeps ticking on its own, as engine work. The number is the game's own logic per frame,
-  not the engine's frame. Both sides need the engine to step by the same fixed time for the scene to play out
-  the same: `run_python.py` passes `-UseFixedTimeStep -FPS=60`, and the editor must be started with them.
-- `--trace` on either runner keeps every monster's position after every frame; the report then says how far
-  apart the two sides' monsters ever were.
+  not the engine's frame. Every side needs the engine to step by the same fixed time for the scene to play out
+  the same: `run_python.py` and `run_cooked.py` pass `-UseFixedTimeStep -FPS=60`, and the editor must be
+  started with them.
+- **The packaged game.** It has no editor Python, so a Blueprint drives it: the game mode `BenchGame`
+  (`Blueprints/doom/benchrun.py`, the game plus a runner actor) calls the same functions of `bench.py` in the
+  same order, one benchmark or one frame per engine frame, and writes the results to the log. `run_cooked.py`
+  starts the game with `?game=/Game/DoomBP/BenchGame.BenchGame_C` and the list of benchmarks and their counts
+  taken from `benches.json` on the command line, then reads the log back into `Saved/bench/blueprint-cooked.json`.
+- `--trace` on the Python and editor runners keeps every monster's position after every frame; the report then
+  says how far apart the two sides' monsters ever were.
 
-Results of 2026-11-20, [full report](bench/results/2026-11-20-game-editor.md). Both sides ran in the launcher's
-UE 5.9 `UnrealEditor-Cmd.exe`, without a renderer, uncooked: the Python game interpreted (Python 3.11) in
-`-game`, and **the Blueprints in the editor's Blueprint virtual machine**, in a Play-In-Editor session. These
-are not the numbers of a cooked, packaged game.
+Results of 2026-11-20, [full report](bench/results/2026-11-20-game-cooked.md), all on one machine with the
+launcher's UE 5.9, without a renderer:
 
-All 46 checksums agree. Blueprint time over Python time, per call, by kind of work:
+- **Python**: the Python game interpreted (Python 3.11) by `UnrealEditor-Cmd.exe -game`, uncooked.
+- **Blueprint editor**: the Blueprints in the editor's Blueprint virtual machine, in a Play-In-Editor session
+  of a headless editor. The editor compiles Blueprints with debugging data (tracepoints in the bytecode).
+- **Blueprint cooked**: the same Blueprints cooked into a packaged Win64 Development build, run by the engine's
+  precompiled `UnrealGame.exe` (`-nullrhi -UseFixedTimeStep -FPS=60`). The cook compiles Blueprints without
+  debugging data. It is still the Blueprint virtual machine: UE 5 has no nativization.
 
-| Kind of work | Blueprint / Python |
-| --- | ---: |
-| Loops, level queries, animation tables, sprite lookups | 16x to 114x |
-| Scans over every line, sector, mover or object of the map | 30x to 151x |
-| Monster AI and path search, apart from the two below | 6x to 30x |
-| Monster AI that is mostly a line trace: `sees`, `look` | 1.8x to 3.1x |
-| Calls that are mostly engine work: traces, sprites, materials, aim, blast | 2.3x to 13x |
-| Building mesh sections: `refresh_door`, the level's `build` | 1.0x to 1.6x |
-| Player state: `pickup`, `hurt` | 1.9x to 2.2x |
-| Level setup: `plan_movers`, `build_portals`, `restart` | 4.3x to 41x |
+All 46 checksums agree on all three sides. Time per call over Python's, by kind of work:
+
+| Kind of work | Blueprint editor / Python | Blueprint cooked / Python | Editor / cooked |
+| --- | ---: | ---: | ---: |
+| Loops, level queries, animation tables, sprite lookups | 13x to 113x | 1.6x to 27x | 2.7x to 13x |
+| Scans over every line, sector, mover or object of the map | 33x to 160x | 4.6x to 33x | 3.2x to 8.4x |
+| Monster AI and path search, apart from the two below | 5.4x to 32x | 1.3x to 6.6x | 3.1x to 5.6x |
+| Monster AI that is mostly a line trace: `sees`, `look` | 1.7x to 3.1x | 0.8x to 1.0x | 2.1x to 2.9x |
+| Calls that are mostly engine work: traces, sprites, materials, aim, blast | 2.3x to 13x | 1.0x to 2.7x | 2.3x to 4.9x |
+| Building mesh sections: `refresh_door`, the level's `build` | 1.1x to 1.6x | 0.8x to 0.9x | 1.4x to 1.7x |
+| Player state: `pickup`, `hurt` | 1.7x to 2.1x | 0.4x to 0.6x | 3.4x to 4.1x |
+| Level setup: `plan_movers`, `build_portals`, `restart` | 5.7x to 44x | 1.3x to 13x | 2.5x to 4.5x |
+
+The cooked Blueprints run 1.4x to 13x faster than the same Blueprints in the editor, 4x for the median
+function; the gap is smallest where the time goes to the engine (mesh building, line traces) and largest on the
+bare loops (`empty` 13x, `base_player` 11x). Below 1x, the cooked Blueprint is faster than the Python game.
 
 Whole frames, the game's own work in milliseconds per frame (median of five runs; the runs of each side are
 within about 2% of each other):
 
-| Part | Python | Blueprint | Blueprint / Python |
-| --- | ---: | ---: | ---: |
-| Game mode `tick` | 0.126 | 1.109 | 8.8x |
-| 29 monsters' `tick` | 0.598 | 4.548 | 7.6x |
-| Other actors' `tick` (about 23 a frame) | 0.123 | 1.777 | 14.5x |
-| Marine `tick` | 0.004 | 0.024 | 6.1x |
-| **Total** | **0.851** | **7.467** | **8.8x** |
+| Part | Python | Blueprint editor | Blueprint cooked | Editor / Python | Cooked / Python |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game mode `tick` | 0.122 | 1.130 | 0.189 | 9.3x | 1.5x |
+| 29 monsters' `tick` | 0.540 | 4.499 | 0.904 | 8.3x | 1.7x |
+| Other actors' `tick` (about 23 a frame) | 0.118 | 1.753 | 0.330 | 14.9x | 2.8x |
+| Marine `tick` | 0.004 | 0.024 | 0.004 | 6.6x | 1.1x |
+| **Total** | **0.784** | **7.385** | **1.430** | **9.4x** | **1.8x** |
 
 The Python game mode's tick includes 0.038 ms of work the port does not have yet (replicating the level and
-the player state, the invulnerability tint). The scene ends in the same state on both sides in every run:
-kills, monsters' health, the generator's state, and the monsters' positions to within 0.1 map unit.
+the player state, the invulnerability tint). The scene ends in the same state on all three sides in every run:
+kills, monsters' health, the generator's state, and the monsters' positions to within 0.1 map unit (the editor
+and cooked runs end with every monster at most 0.081 map units from the Python runs').
+
+The Python side is not a packaged game either: it runs in the editor's executable in `-game` mode. A few of the
+functions run once by the same runner in an uncooked `UnrealEditor-Cmd.exe -game` came out between the editor
+and the cooked figures (`empty` 0.42 us, `targets` 208 us, `think` 21 us a call), so not all of the editor's
+overhead is Play-In-Editor; that run is not part of the report.
 
 `tests/smoke.py` wants an editor started the usual way: in one started with `-UseFixedTimeStep`, its
 starting-floor check finds the marine 32 units too high (not investigated).
