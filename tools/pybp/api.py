@@ -11,11 +11,12 @@ from .types import T, from_text
 
 CACHE = Path(__file__).resolve().parents[1] / "api_cache.json"
 # Any Blueprint works as the context a node is looked up in; the build creates this one first.
-CONTEXT = "/Game/DoomBP/pylib.pylib"
+CONTEXT = "/Game/DoomBP/api_context.api_context"
 ENSURE_CONTEXT = """
-if not unreal.EditorAssetLibrary.does_asset_exist('/Game/DoomBP/pylib'):
-    unreal.BlueprintEditorLibrary.create_blueprint_asset_with_parent(
-        '/Game/DoomBP/pylib', unreal.BlueprintFunctionLibrary.static_class())
+if not unreal.EditorAssetLibrary.does_asset_exist('/Game/DoomBP/api_context'):
+    made = unreal.BlueprintEditorLibrary.create_blueprint_asset_with_parent(
+        '/Game/DoomBP/api_context', unreal.BlueprintFunctionLibrary.static_class())
+    unreal.BlueprintEditorLibrary.add_function_graph(made, 'lookup')
 'ok'
 """
 

@@ -1,0 +1,11 @@
+{
+ "Actor.K2_GetActorLocation": "(node `Actor.K2_GetActorLocation`\n  (in (`self` Actor Object Reference))\n  (out (`ReturnValue` Vector Structure)))",
+ "GameplayStatics.GetAccurateRealTime": "(node `GameplayStatics.GetAccurateRealTime`\n  (out (`Seconds` Integer) (`PartialSeconds` Float (double-precision))))",
+ "KismetArrayLibrary.Array_Reverse": "(node `KismetArrayLibrary.Array_Reverse`\n  (in (`execute` Exec) (`TargetArray` Array of Wildcard (by ref)))\n  (out (`then` Exec)))",
+ "KismetMathLibrary.BreakVector2D": "(node `KismetMathLibrary.BreakVector2D`\n  (in (`InVec` Vector2D Structure))\n  (out (`X` Float (double-precision)) (`Y` Float (double-precision))))",
+ "KismetMathLibrary.MakeVector": "(node `KismetMathLibrary.MakeVector`\n  (in (`X` Float (double-precision)) (`Y` Float (double-precision)) (`Z` Float (double-precision)))\n  (out (`ReturnValue` Vector Structure)))",
+ "KismetMathLibrary.MakeVector2D": "(node `KismetMathLibrary.MakeVector2D`\n  (in (`X` Float (double-precision)) (`Y` Float (double-precision)))\n  (out (`ReturnValue` Vector2D Structure)))",
+ "KismetSystemLibrary.Conv_SoftObjPathToSoftObjRef": "(node `KismetSystemLibrary.Conv_SoftObjPathToSoftObjRef`\n  (in (`SoftObjectPath` SoftObjectPath Structure (by ref)))\n  (out (`ReturnValue` Object Soft Object Reference)))",
+ "KismetSystemLibrary.LoadAsset_Blocking": "(node `KismetSystemLibrary.LoadAsset_Blocking`\n  (in (`execute` Exec) (`Asset` Object Soft Object Reference))\n  (out (`then` Exec) (`ReturnValue` Object Object Reference)))",
+ "KismetSystemLibrary.MakeSoftObjectPath": "(node `KismetSystemLibrary.MakeSoftObjectPath`\n  (in (`PathString` String))\n  (out (`ReturnValue` SoftObjectPath Structure)))"
+}

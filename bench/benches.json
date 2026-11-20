@@ -1,0 +1,26 @@
+{
+  "map": "E1M1",
+  "benches": [
+    {"name": "empty", "count": 200000, "base": ""},
+    {"name": "base_xy", "count": 200000, "base": ""},
+    {"name": "locate_sector", "count": 20000, "base": "base_xy"},
+    {"name": "sector_at", "count": 50000, "base": "base_xy"},
+    {"name": "floor", "count": 50000, "base": "base_xy"},
+    {"name": "sector_floor", "count": 100000, "base": "empty"},
+    {"name": "ceiling", "count": 100000, "base": "empty"},
+    {"name": "neighbours", "count": 200, "base": "empty"},
+    {"name": "state_frame", "count": 50000, "base": "empty"},
+    {"name": "weapon_frame", "count": 50000, "base": "empty"},
+    {"name": "view_rotation", "count": 100000, "base": "empty"},
+    {"name": "sprite_view", "count": 50000, "base": "empty"},
+    {"name": "find_sprite_view", "count": 200, "base": "empty"},
+    {"name": "segments_cross", "count": 50000, "base": "empty"},
+    {"name": "portal_open", "count": 50000, "base": "empty"},
+    {"name": "search_portals", "count": 200, "base": "empty"},
+    {"name": "route", "count": 20000, "base": "empty"},
+    {"name": "noise_alert", "count": 100, "base": "empty"},
+    {"name": "targets", "count": 5000, "base": "empty"},
+    {"name": "plan_movers", "count": 3, "base": ""},
+    {"name": "build_portals", "count": 10, "base": ""}
+  ]
+}

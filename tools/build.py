@@ -30,15 +30,29 @@ BASIC = {"int": "int", "float": "double", "bool": "bool", "str": "string", "name
 BASIC_STRUCTS = ("Vector", "Rotator", "Transform", "Vector2D", "LinearColor")
 
 
+STOP_PLAY = """
+les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+if les.is_in_play_in_editor():
+    les.editor_request_end_play()
+    for _ in range(100):
+        await asyncio.sleep(0.05)
+        if not les.is_in_play_in_editor():
+            break
+'ok'
+"""
+
+
 def struct_field(prog: Program, name: str, t: T, default: str | None) -> dict:
     container = {"array": "Array", "set": "Set", "map": "Map"}.get(t.k, "None")
     inner = t.a[-1] if t.a else t
     reg = prog.reg
-    field: dict = {"name": name, "container": container, "element": reg.spell(inner), "default": default}
+    # The struct tools report a member's type without the asset folder.
+    element = reg.spell(inner).replace(f"{ROOT}/structs/", "").replace(f"{ROOT}/", "")
+    field: dict = {"name": name, "container": container, "element": element, "default": default}
     if inner.k in BASIC:
         field.update(kind="basic", type=BASIC[inner.k])
     elif inner.k == "struct" and inner.n in BASIC_STRUCTS:
-        field.update(kind="basic", type=inner.n, element=inner.n)
+        field.update(kind="basic", type=inner.n)
     elif inner.k == "struct":
         path = reg.path(inner)
         field.update(kind="struct", type=f"{path}.{inner.n}" if path.startswith("/") else f"/Script/Engine.{inner.n}")
@@ -128,8 +142,11 @@ def translate(prog: Program, api: Api) -> dict:
         })
 
     def blueprint(path: str, parent: str, variables: list[dict], functions: list[Func]) -> None:
+        # A method a parent class of the sources also has is an override: its graph is made from the parent's.
+        overrides = [f.name for f in functions if f.cls is not None and prog.method_of(f.cls.parent, f.name)]
         plan["blueprints"].append({"path": path, "parent": parent, "variables": variables,
-                                   "functions": [f.name for f in functions]})
+                                   "functions": [f.name for f in functions if f.name not in overrides],
+                                   "overrides": overrides})
         plan["class_paths"][path.rsplit("/", 1)[-1]] = path
         if not functions:
             return
@@ -138,7 +155,8 @@ def translate(prog: Program, api: Api) -> dict:
         signatures = []
         for fn in functions:
             compiler = Fn(prog, api, fn)
-            signatures.append(compiler.signature(with_locals=False) + ")")
+            if fn.name not in overrides:
+                signatures.append(compiler.signature(with_locals=False) + ")")
             try:
                 body = compiler.compile()
             except SourceError as exc:
@@ -158,7 +176,8 @@ def translate(prog: Program, api: Api) -> dict:
         {"name": f"{module.name}_{name}", "type": reg.spell(t)}
         for module in prog.modules.values() for name, (t, _) in module.globals.items()
     ]
-    blueprint(f"{ROOT}/DoomGlobals", "GameInstance", global_vars, [])
+    if prog.cls("DoomGlobals") is None:
+        blueprint(f"{ROOT}/DoomGlobals", "GameInstance", global_vars, [])
     inits = [m for m in module_order(prog) if "init_tables" in m.funcs]
     file = dsl_dir / "DoomGlobals_events.dsl"
     calls = "\n".join(f"  (`{ROOT}/{m.name}.init_tables`)" for m in inits)
@@ -177,6 +196,8 @@ def translate(prog: Program, api: Api) -> dict:
             {"name": v.name, "type": reg.spell(v.type), "rep": v.rep}
             for v in cls.fields.values() if v.name not in components
         ]
+        if name == "DoomGlobals":
+            variables += global_vars
         blueprint(f"{ROOT}/{name}", cls.parent, variables, list(cls.methods.values()))
         events = []
         for method in cls.methods.values():
@@ -232,8 +253,10 @@ def main(argv: list[str]) -> int:
         plan["bodies"] = [b for b in plan["bodies"] if state.get(b["label"]) != b["hash"]]
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
     client = Client()
+    # Assets cannot be rebuilt while a Play-In-Editor session uses them.
+    client.python(STOP_PLAY)
     failed = False
-    phases = ["assets", "signatures", "bodies", "compile", "save"] if sig_changed or "--all" in argv else [
+    phases = ["assets", "signatures", "overrides", "bodies", "compile", "save"] if sig_changed or "--all" in argv else [
         "bodies", "compile", "save"]
     if "--assets" in argv and "assets" not in phases:
         phases.insert(0, "assets")

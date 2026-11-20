@@ -63,9 +63,14 @@ async def ensure_structs():
         for field in item["fields"]:
             current = have.get(field["name"])
             if current is not None and (
-                current["elementType"] != field["element"] or current["containerType"] != field["container"]
+                current["elementType"].replace(" ", "") != field["element"].replace(" ", "")
+                or current["containerType"] != field["container"]
             ):
-                await call_tool(STRUCTS + "RemoveVariable", struct=ref, variableName=field["name"])
+                # A struct keeps at least one member: the old one goes only after the new one is there.
+                report["done"].append("retype " + item["path"] + "." + field["name"] + ": " + current["elementType"] + " -> " + field["element"])
+                await call_tool(STRUCTS + "RenameVariable", struct=ref, oldName=field["name"],
+                                newName=field["name"] + "_old")
+                have[field["name"] + "_old"] = current
                 current = None
             if current is None:
                 spec = {"name": field["name"], "containerType": field["container"]}
@@ -77,7 +82,7 @@ async def ensure_structs():
                 else:
                     target = {"refPath": class_of(field["type"]).get_path_name()}
                     await call_tool(STRUCTS + "AddObjectVariable", struct=ref, objectClass=target, spec=spec)
-        for name in have:
+        for name in list(have):
             if name not in wanted:
                 await call_tool(STRUCTS + "RemoveVariable", struct=ref, variableName=name)
         # Break and make nodes list the members in the struct's order: keep it the declared one.
@@ -148,7 +153,8 @@ async def write_documents(key):
 
 def compile_errors(bp):
     found = []
-    BEL.compile_blueprint(bp)
+    if not BEL.compile_blueprint(bp):
+        found.append("does not compile (the editor log names the nodes)")
     for graph in BEL.list_graphs(bp):
         editor = unreal.BlueprintGraphEditor.get_graph_editor(graph)
         for node in editor.list_nodes_with_errors():
@@ -163,8 +169,18 @@ async def compile_all():
             BEL.compile_blueprint(blueprint(item["path"]))
             await asyncio.sleep(0)
     for item in plan["blueprints"]:
-        for error in compile_errors(blueprint(item["path"])):
+        bp = blueprint(item["path"])
+        errors = compile_errors(bp)
+        if errors:
+            try:
+                await call_tool("BlueprintToolsets.BlueprintToolset.CompileBlueprint",
+                                blueprint={"refPath": asset_ref(item["path"])})
+            except Exception as exc:
+                errors = [str(exc)]
+        for error in errors:
             report["errors"].append(item["path"] + ": " + error)
+        if not errors and bp.status != unreal.BlueprintStatus.BS_UP_TO_DATE:
+            report["errors"].append(item["path"] + ": compile status " + str(bp.status))
         await asyncio.sleep(0)
 
 
@@ -176,6 +192,15 @@ elif PHASE == "signatures":
     await write_documents("signatures")
     for item in plan["blueprints"]:
         BEL.compile_blueprint(blueprint(item["path"]))
+elif PHASE == "overrides":
+    for item in plan["blueprints"]:
+        bp = blueprint(item["path"])
+        for name in item.get("overrides", []):
+            if BEL.find_graph(bp, name) is None:
+                await call_tool("BlueprintToolsets.BlueprintToolset.AddFunctionGraph",
+                                blueprint={"refPath": asset_ref(item["path"])}, graphName=name)
+        if item.get("overrides"):
+            BEL.compile_blueprint(bp)
 elif PHASE == "bodies":
     await write_documents("bodies")
 elif PHASE == "compile":

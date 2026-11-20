@@ -30,6 +30,11 @@ MATH = {
     "ceil": f"{ML}.FCeil", "exp": f"{ML}.Exp", "log": f"{ML}.Loge", "pow": f"{ML}.MultiplyMultiply_FloatFloat",
 }
 MATH_INT = {"floor", "ceil"}
+MUTATORS = {
+    "array": {"append", "extend", "clear", "insert", "remove", "pop"},
+    "map": {"pop", "remove", "clear", "update"},
+    "set": {"add", "discard", "remove", "clear"},
+}
 STRING_METHODS = {
     "startswith": ("StartsWith", BOOL), "endswith": ("EndsWith", BOOL), "upper": ("ToUpper", STR),
     "lower": ("ToLower", STR), "strip": ("TrimTrailing", STR), "isdigit": ("IsNumeric", BOOL),
@@ -79,6 +84,32 @@ def without_continue(stmts: list[ast.stmt], rest: list[ast.stmt]) -> list[ast.st
     return [head, *without_continue(tail, rest)]
 
 
+def breaks_out(stmts: list[ast.stmt]) -> bool:
+    """Whether a `break` of the enclosing loop may run in these statements."""
+    for s in stmts:
+        if isinstance(s, ast.Break):
+            return True
+        if isinstance(s, ast.If) and (breaks_out(s.body) or breaks_out(s.orelse)):
+            return True
+    return False
+
+
+def replace_breaks(stmts: list[ast.stmt], flag: str) -> list[ast.stmt]:
+    """`break` as "clear the flag the loop condition reads, and skip the rest of this turn"."""
+    out: list[ast.stmt] = []
+    for s in stmts:
+        if isinstance(s, ast.Break):
+            clear = ast.Assign([ast.Name(flag, ast.Store())], ast.Constant(False))
+            out += [ast.copy_location(clear, s), ast.copy_location(ast.Continue(), s)]
+            ast.fix_missing_locations(out[-2])
+        elif isinstance(s, ast.If) and breaks_out([s]):
+            new = ast.If(s.test, replace_breaks(s.body, flag), replace_breaks(s.orelse, flag))
+            out.append(ast.copy_location(new, s))
+        else:
+            out.append(s)
+    return out
+
+
 class Fn:
     def __init__(self, prog: Program, api: Api, fn: Func) -> None:
         self.p, self.api, self.fn = prog, api, fn
@@ -91,6 +122,10 @@ class Fn:
         self.unsafe = False
         self.count = 0
         self.shadow = self.assigned_params()
+        # A Blueprint local cannot share its name with a member of its class: those get a suffix.
+        self.taken: set[str] = set(fn.module.funcs) if fn.cls is None else set()
+        for cls in (prog.chain(fn.cls.name) if fn.cls is not None else []):
+            self.taken |= set(cls.fields) | set(cls.methods)
         self.breaks: dict[tuple[str, str], list[str]] = {}
         self.empties: dict[T, str] = {}
 
@@ -132,13 +167,14 @@ class Fn:
             self.empties[t] = self.temp(t, "empty")
         return self.rd(self.empties[t])
 
-    @staticmethod
-    def rd(name: str) -> str:
-        return f"(`local.{name}`)"
+    def graph_name(self, name: str) -> str:
+        return name + "_l" if name in self.taken else name
 
-    @staticmethod
-    def wr(name: str, code: str) -> str:
-        return f"(set `local.{name}` {code})"
+    def rd(self, name: str) -> str:
+        return f"(`local.{self.graph_name(name)}`)"
+
+    def wr(self, name: str, code: str) -> str:
+        return f"(set `local.{self.graph_name(name)}` {code})"
 
     def emit(self, code: str, impure: bool = True) -> None:
         self.pre.append((code, impure))
@@ -212,7 +248,9 @@ class Fn:
         else:
             lines.append("  (returns)")
         if with_locals:
-            items = " ".join(f"({n} :type {quote(self.spell(t))})" for n, t in self.locals.items())
+            items = " ".join(
+                f"({self.graph_name(n)} :type {quote(self.spell(t))})" for n, t in self.locals.items()
+            )
             lines.append(f"  (locals{' ' if items else ''}{items})")
         return "\n".join(lines)
 
@@ -377,18 +415,30 @@ class Fn:
         lines[-1] += ")"
         return ["\n".join(lines)]
 
+    def flagged(self, body: list[ast.stmt]) -> tuple[list[ast.stmt], str | None]:
+        """A while loop's body with its breaks turned into a cleared flag (the While Loop macro has no break)."""
+        if not breaks_out(body):
+            return body, None
+        flag = self.temp(BOOL, "run")
+        self.emit(self.wr(flag, "true"))
+        return replace_breaks(body, flag), flag
+
     def while_(self, s: ast.While) -> list[str]:
+        body, run = self.flagged(s.body)
         test, pre, _ = self.capture(lambda: self.cond(s.test))
         if not any(impure for _, impure in pre):
             self.pre += pre
-            return self.loop(f"(while {test}", [], s.body)
+            if run is not None:
+                test = self.rd(run) if test == "true" else f"(and {self.rd(run)} {test})"
+            return self.loop(f"(while {test}", [], body)
         # The condition runs statements: it is computed into a flag before the loop and at the end of each turn.
-        if continues(s.body) and any(isinstance(n, ast.Break) for n in ast.walk(s)):
-            pass
         flag = self.temp(BOOL, "loop")
         again = [code for code, _ in pre] + [self.wr(flag, test)]
         self.pre += [(code, True) for code in again]
-        return self.loop(f"(while {self.rd(flag)}", [], s.body, again)
+        if run is None:
+            return self.loop(f"(while {self.rd(flag)}", [], body, again)
+        guarded = chr(10).join([f"(if {self.rd(run)}", *self.indent(again)]) + ")"
+        return self.loop(f"(while (and {self.rd(run)} {self.rd(flag)})", [], body, [guarded])
 
     def for_(self, s: ast.For) -> list[str]:
         it = s.iter
@@ -416,6 +466,11 @@ class Fn:
             raise self.fail(f"cannot iterate over {t}", s)
         if not isinstance(target, ast.Name):
             raise self.fail("the loop variable must be one name (read a struct's fields in the body)", s)
+        if not (self.container_ref(it) or code.startswith(("_r", "_c"))):
+            # Python reads the iterable once; a pure node feeding a loop would be evaluated on every turn.
+            hold = self.temp(t, "each")
+            self.emit(self.wr(hold, code))
+            code = self.rd(hold)
         element, index = self.uid("e"), self.uid("i")
         self.declare(target.id, t.a[0], s)
         first = [self.wr(self.local_name(target.id), element)]
@@ -435,7 +490,11 @@ class Fn:
             compare = "<" if step_value > 0 else ">"
             self.emit(self.wr(name, args[0]))
             bump = [self.wr(name, f"(+ {self.rd(name)} {args[2]})")]
-            return self.loop(f"(while ({compare} {self.rd(name)} {args[1]})", [], s.body, bump)
+            body, run = self.flagged(s.body)
+            test = f"({compare} {self.rd(name)} {args[1]})"
+            if run is not None:
+                test = f"(and {self.rd(run)} {test})"
+            return self.loop(f"(while {test}", [], body, bump)
         wire = self.uid("i")
         self.wires[s.target.id] = (wire, INT)
         bounds = f"(range {args[0]})" if len(args) == 1 else f"(range {args[0]} {args[1]})"
@@ -486,9 +545,11 @@ class Fn:
         if isinstance(target, ast.Tuple):
             return self.assign_many(target, value)
         want = declared or self.target_type(target)
-        if isinstance(value, (ast.List, ast.Dict)) and not getattr(value, "elts", None) and not getattr(
-            value, "keys", None
-        ) and want is not None and isinstance(target, ast.Name) and target.id not in self.wires:
+        empty_call = isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in (
+            "set", "list", "dict") and not value.args
+        if (empty_call or (isinstance(value, (ast.List, ast.Dict)) and not getattr(value, "elts", None) and not
+                           getattr(value, "keys", None))) and want is not None and want.k in (
+            "array", "map", "set") and isinstance(target, ast.Name) and target.id not in self.wires:
             # An emptied local container: cleared in place.
             name = target.id
             if self.is_local(name):
@@ -556,6 +617,14 @@ class Fn:
             return [self.wr(self.local_name(name), self.fit(code, have, want))]
         if isinstance(target, ast.Attribute):
             return self.store_attribute(target, code, have)
+        if isinstance(target, ast.Subscript) and not self.container_ref(target.value):
+            # A container held inside a struct or another container: changed in a copy, then stored back.
+            base, bt = self.expr(target.value)
+            hold = self.temp(bt, "edit")
+            inner = ast.Subscript(ast.Name(hold, ast.Load()), target.slice, ast.Store())
+            ast.copy_location(inner, target)
+            ast.fix_missing_locations(inner)
+            return [self.wr(hold, base), *self.store(inner, code, have), *self.store(target.value, self.rd(hold), bt)]
         if isinstance(target, ast.Subscript):
             base, bt = self.expr(target.value)
             if bt.k == "array":
@@ -600,6 +669,19 @@ class Fn:
                 *self.store(base_node, self.rd(copy), bt),
             ]
         raise self.fail(f"cannot set {name} on {bt}", target)
+
+    def container_ref(self, node: ast.AST) -> bool:
+        """Whether `node` reads a container in place: a variable, or a member of an object."""
+        if isinstance(node, ast.Name):
+            return True
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name) and (
+                node.value.id == "self" or self.module_named(node.value.id) is not None
+            ):
+                return True
+            (_, t), _, _ = self.capture(lambda: self.expr(node.value))
+            return t.k == "object"
+        return False
 
     def is_reference(self, node: ast.AST) -> bool:
         """Whether `node` reads a variable in place (a struct there can be modified by reference)."""
@@ -677,7 +759,6 @@ class Fn:
                 t, value = module.consts[original]
                 return self.literal(value, t, want)
             if original in module.globals:
-                self.unsafe = True
                 return self.get_global(module, original), module.globals[original][0]
         if self.p.cls(name) is not None:
             return quote(f"{ROOT}/{name}.{name}_C"), T("class", name)
@@ -899,8 +980,8 @@ class Fn:
             return inside if isinstance(op, ast.In) else f"(not {inside})"
         lc, lt = self.expr(left)
         rc, rt = self.expr(right, lt if lt.k in ("float", "enum", "name") else None)
-        if rt.k == "float" and lt.k == "int" and is_literal(lc):
-            lc += ".0"
+        if {lt.k, rt.k} == {"int", "float"}:
+            lc, rc = self.fit(lc, lt, FLOAT), self.fit(rc, rt, FLOAT)
         if isinstance(op, (ast.Eq, ast.NotEq)):
             if "str" in (lt.k, rt.k):
                 ref = "EqualEqual_StrStr" if isinstance(op, ast.Eq) else "NotEqual_StrStr"
@@ -937,11 +1018,18 @@ class Fn:
 
     def binop(self, node: ast.BinOp, want: T | None) -> tuple[str, T]:
         op = type(node.op)
-        hint = want if want is not None and want.k == "float" else None
+        arithmetic = op in (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
+        hint = want if want is not None and want.k == "float" and arithmetic else None
+        if op in (ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift):
+            hint = INT
         lc, lt = self.expr(node.left, hint)
         rc, rt = self.expr(node.right, hint if op is not ast.Pow else FLOAT)
         if op is ast.Add and "str" in (lt.k, rt.k):
             return f"(`{SL}.Concat_StrStr` {self.to_str(lc, lt)} {self.to_str(rc, rt)})", STR
+        if arithmetic and {lt.k, rt.k} == {"int", "float"}:
+            # An operator takes its type from what is wired to it: an integer next to a real is converted.
+            lc, lt = self.fit(lc, lt, FLOAT), FLOAT
+            rc, rt = self.fit(rc, rt, FLOAT), FLOAT
         kinds = {lt.k, rt.k}
         structs = [t for t in (lt, rt) if t.k == "struct"]
         result = structs[0] if structs else FLOAT if "float" in kinds else ANY if "any" in kinds else INT
@@ -961,7 +1049,9 @@ class Fn:
         if op is ast.Mod:
             self.unsafe = True
             if result == INT:
-                return f"(mod {lc} {rc})", INT
+                if is_literal(lc) and is_literal(rc):
+                    return f"(mod {lc} {rc})", INT
+                return f"(mod (+ (mod {lc} {rc}) {rc}) {rc})", INT
             # Python's sign rule (the result takes the divisor's sign), which fmod does not follow.
             return f"(- {lc} (* (`{ML}.FFloor` (/ {self.fit(lc, lt, FLOAT)} {self.fit(rc, rt, FLOAT)})) {rc}))", FLOAT
         if op is ast.Pow:
@@ -992,7 +1082,6 @@ class Fn:
                     t, value = module.consts[name]
                     return self.literal(value, t, want)
                 if name in module.globals:
-                    self.unsafe = True
                     return self.get_global(module, name), module.globals[name][0]
                 raise self.fail(f"module {module.name} has no {name}", node)
             if base_node.id == "self" and self.cls is not None:
@@ -1176,7 +1265,7 @@ class Fn:
             head = f"{fn.asset}.{fn.name}"
         parts = [f"`{head}`"]
         if target is not None:
-            parts.append(target)
+            parts.append(f":`self` {target}")
         positional = list(node.args)
         keywords = {k.arg: k.value for k in node.keywords if k.arg}
         for param in fn.params:
@@ -1279,6 +1368,8 @@ class Fn:
             code, t = self.expr(args[0])
             self.emit(f"(`{SYS}.PrintString` :`InString` {self.to_str(code, t)})")
             return []
+        if name == "spawn":
+            return [self.spawn(node)]
         if name in ("any", "all", "sum"):
             return self.reduce(name, node)
         if name in ("list", "set", "dict") and not args:
@@ -1303,9 +1394,49 @@ class Fn:
                 outer = self.expr(node.keywords[0].value)[0]
             made = self.uid("new")
             self.emit(f"(bind {made} (`|GenericCreateObject` :`Class` {quote(f'{ROOT}/{name}.{name}_C')} "
-                      f":`Outer` {outer}))")
+                      f":`self` {outer}))")
             return [(made, t)]
         raise self.fail(f"unknown function {name}", node)
+
+    def spawn(self, node: ast.Call) -> tuple[str, T]:
+        """spawn(Class, location, rotation): always spawns, as Doom places things even where they overlap.
+
+        A function library has no world to spawn in: there the game instance does it.
+        """
+        args = node.args
+        first = args[0]
+        literal = isinstance(first, ast.Name) and self.p.cls(first.id) is not None and not (
+            first.id in self.locals or first.id in self.params
+        )
+        if literal:
+            assert isinstance(first, ast.Name)
+            kind = T("object", first.id)
+            cls_code = quote(f"{ROOT}/{first.id}.{first.id}_C")
+        else:
+            cls_code, ct = self.expr(first)
+            kind = T("object", ct.n if ct.k == "class" and ct.n else "Actor")
+        location = self.expr(args[1])[0] if len(args) > 1 else f"(`{ML}.MakeVector` 0.0 0.0 0.0)"
+        rotation = self.expr(args[2])[0] if len(args) > 2 else f"(`{ML}.MakeRotator` 0.0 0.0 0.0)"
+        made = self.uid("spawned")
+        direct = self.cls is not None and self.p.engine_parent(self.cls.name) not in ("Object", "PrimaryDataAsset")
+        if direct:
+            self.emit(
+                f"(bind {made} (`|SpawnActorFromClass` :`Class` {cls_code} :`SpawnTransform` "
+                f"(`{ML}.MakeTransform` :`Location` {location} :`Rotation` {rotation}) "
+                f":`CollisionHandlingOverride` {quote('AlwaysSpawn')}))"
+            )
+            if literal:
+                return made, kind
+        else:
+            self.emit(
+                f"(bind {made} (`{ROOT}/DoomGlobals.spawn_actor` :`self` {self.globals_object()} "
+                f":`kind` {cls_code} :`location` {location} :`rotation` {rotation}))"
+            )
+        if kind.n == "Actor":
+            return made, kind
+        typed, ok = self.uid("cast"), self.uid("ok")
+        self.emit(f"(bind ({typed} {ok}) (cast `{self.path(kind)}` {made} :!pure true))", False)
+        return typed, kind
 
     def make_struct(self, t: T, args: list[ast.expr], keywords: dict[str, ast.expr], node: ast.AST) -> tuple[str, T]:
         struct = self.p.struct(t.n)
@@ -1393,15 +1524,26 @@ class Fn:
             raise self.fail(
                 f"{bt.n} has no method {name}; call an engine function as Owner.{name}(object, ...)", node
             )
+        if bt.k in MUTATORS and name in MUTATORS[bt.k] and not self.container_ref(base_node):
+            # A container held inside a struct or another container: changed in a copy, then stored back.
+            hold = self.temp(bt, "edit")
+            self.emit(self.wr(hold, base))
+            outs = self.container_method(self.rd(hold), bt, name, node)
+            for line in self.store(base_node, self.rd(hold), bt):
+                self.emit(line)
+            return outs
+        if bt.k in MUTATORS:
+            return self.container_method(base, bt, name, node)
+        if bt.k == "str":
+            return self.str_method(base, name, node)
+        raise self.fail(f"cannot call .{name} on {bt}", node)
+
+    def container_method(self, base: str, bt: T, name: str, node: ast.Call) -> list[tuple[str, T]]:
         if bt.k == "array":
             return self.array_method(base, bt, name, node)
         if bt.k == "map":
             return self.map_method(base, bt, name, node)
-        if bt.k == "set":
-            return self.set_method(base, bt, name, node)
-        if bt.k == "str":
-            return self.str_method(base, name, node)
-        raise self.fail(f"cannot call .{name} on {bt}", node)
+        return self.set_method(base, bt, name, node)
 
     def array_method(self, base: str, bt: T, name: str, node: ast.Call) -> list[tuple[str, T]]:
         item = bt.a[0]
@@ -1457,6 +1599,11 @@ class Fn:
         if name == "clear":
             self.emit(f"(`{MAPL}.Map_Clear` {base})")
             return []
+        if name == "find":
+            key, kt = self.expr(args[0], key_t)
+            value, found = self.uid("v"), self.uid("f")
+            self.emit(f"(bind ({value} {found}) (`{MAPL}.Map_Find` {base} {self.fit(key, kt, key_t)}))", False)
+            return [(value, value_t), (found, BOOL)]
         if name == "update":
             other, _ = self.expr(args[0], bt)
             keys = self.uid("keys")
