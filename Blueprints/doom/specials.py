@@ -167,9 +167,8 @@ def activate(mode: DoomHangarMode, index: int, activation: str = "use", who: Doo
         return False
     colour = LOCKS.get(special, "")
     if colour != "" and (ps is None or colour not in ps.keys):
-        if ps is not None:
-            ps.notify("YOU NEED THE " + colour.upper() + " KEY", 2.0)
-        mode.sound("DSNOWAY")
+        mode.tell(ps, "YOU NEED THE " + colour.upper() + " KEY", 2.0)
+        mode.sound("DSNOWAY", who=ps)
         return False
     if special in EXIT_SPECIALS:
         campaign.finish_level(mode, special in SECRET_EXITS)
@@ -378,7 +377,7 @@ def teleport(mode: DoomHangarMode, indices: list[int], player: DoomMarine = None
         if ps is not None:
             ps.last_xy = KismetMathLibrary.MakeVector2D(x, y)
             ps.has_last_xy = True
-        mode.sound("DSTELEPT")
+        mode.sound("DSTELEPT", at=Actor.K2_GetActorLocation(player))
         return True
     return False
 

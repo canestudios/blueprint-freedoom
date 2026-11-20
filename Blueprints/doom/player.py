@@ -1,5 +1,6 @@
 from doom import campaign, console
 from doom.common import KEYS, SCALE, TIC, mode_now, show_sprite, xy
+from doom.mode import DoomHangarMode
 from doom.state import DoomPlayerState
 from doom.visual import sprite_view, view_rotation
 
@@ -145,14 +146,18 @@ class DoomMarine(Character):
 
 
 class DoomController(PlayerController):
-    """Reads this machine's input and acts on the game mode."""
+    """Reads this machine's input. A client asks the server to act (the `to_server_*` calls)."""
 
     yaw: float
     automated: bool
+    sent_fire: bool
+    sent_run: bool
 
     def post_init(self) -> None:
         self.yaw = -90.0
         self.automated = False
+        self.sent_fire = False
+        self.sent_run = False
 
     def begin_play(self) -> None:
         self.bShowMouseCursor = False
@@ -160,25 +165,110 @@ class DoomController(PlayerController):
     def doom_state(self) -> DoomPlayerState:
         return cast(DoomPlayerState, self.PlayerState)
 
+    # -- the server tells this player's screen ---------------------------------------------------------------
+
+    @client
+    @reliable
     def owner_notice(self, text: str, seconds: float) -> None:
         mode = mode_now()
         if mode is not None:
             mode.notice = text
             mode.notice_timer = seconds
 
+    @client
+    @reliable
+    def owner_console(self, text: str) -> None:
+        """The server's answer to a cheat typed on this machine."""
+        mode = mode_now()
+        if mode is not None:
+            lines: list[str] = [*mode.console_lines, text]
+            mode.console_lines = lines[-12:]
+            mode.notice = text
+            mode.notice_timer = 2.0
+
+    @client
     def owner_sound(self, key: str, volume: float) -> None:
         mode = mode_now()
         if mode is not None and mode.loaded_map:
             mode.play_sound(key, volume)
 
+    @client
+    @reliable
     def owner_warp(self, x: float, y: float, z: float, yaw: float) -> None:
-        """The game mode moved this player's marine (start, respawn, teleporter): follow with the view."""
+        """The server moved this player's marine (start, respawn, teleporter): follow with the view."""
         self.yaw = yaw
         Controller.SetControlRotation(self, KismetMathLibrary.MakeRotator(0.0, 0.0, yaw))
+        pawn = cast(DoomMarine, Controller.K2_GetPawn(self))
+        if pawn is not None and not Actor.HasAuthority(self):
+            Actor.K2_SetActorLocation(pawn, KismetMathLibrary.MakeVector(x, y, z), False, True)
+            MovementComponent.StopMovementImmediately(as_(CharacterMovementComponent, pawn.CharacterMovement))
+
+    # -- this player's requests to the server ----------------------------------------------------------------
+
+    def server_mode(self) -> DoomHangarMode:
+        return cast(DoomHangarMode, mode_now())
+
+    @server
+    @reliable
+    def to_server_fire(self, held: bool) -> None:
+        mode = self.server_mode()
+        ps = self.doom_state()
+        if mode is None or ps is None:
+            return
+        ps.fire_held = held
+        if held:
+            mode.fire(ps)
+
+    @server
+    def to_server_aim(self, x: float, y: float, z: float) -> None:
+        ps = self.doom_state()
+        if ps is not None:
+            ps.aim = KismetMathLibrary.MakeVector(x, y, z)
+            ps.has_aim = True
+
+    @server
+    @reliable
+    def to_server_weapon(self, weapon: str) -> None:
+        ps = self.doom_state()
+        if ps is not None and weapon in ps.weapons and not ps.dead:
+            ps.weapon = weapon
+
+    @server
+    @reliable
+    def to_server_use(self, yaw: float) -> None:
+        mode = self.server_mode()
+        if mode is not None:
+            mode.use(self.doom_state(), yaw)
+
+    @server
+    @reliable
+    def to_server_run(self, run: bool) -> None:
+        pawn = cast(DoomMarine, Controller.K2_GetPawn(self))
+        if pawn is not None:
+            movement = as_(CharacterMovementComponent, pawn.CharacterMovement)
+            movement.MaxWalkSpeed = RUN_SPEED if run else WALK_SPEED
+            movement.MaxFlySpeed = RUN_SPEED if run else WALK_SPEED
+
+    @server
+    @reliable
+    def to_server_cheat(self, text: str) -> None:
+        """A cheat typed on a client's console, for that client's marine. Only the host may change the map."""
+        mode = self.server_mode()
+        ps = self.doom_state()
+        if mode is None or ps is None:
+            return
+        reply = console.apply(mode, ps, text.strip().lower()[:40], Controller.IsLocalController(self))
+        if reply:
+            self.owner_console(reply)
+
+    @server
+    @reliable
+    def to_server_advance(self) -> None:
+        mode = self.server_mode()
+        if mode is not None and mode.won:
+            campaign.advance(mode)
 
     # -- input -----------------------------------------------------------------------------------------------
-    # A client asks the server to act (Python's `to_server_*` calls); the network game is not ported yet, so the
-    # branches for a machine without authority do nothing here.
 
     def tick(self, delta_seconds: float) -> None:
         mode = mode_now()
@@ -208,18 +298,23 @@ class DoomController(PlayerController):
         if PlayerController.WasInputKeyJustPressed(self, KEYS["Escape"]):
             campaign.enter_menu(mode)
             return
+        # The single-player game's mode is the simulation, and so is the host's (Python calls it through the
+        # mode it has, whichever it is; here it is cast where only the simulation is meant).
+        sim = cast(DoomHangarMode, mode)
         if not mode.networked:
             if PlayerController.WasInputKeyJustPressed(self, KEYS["F5"]):
-                campaign.save_game(mode, 5)
+                campaign.save_game(sim, 5)
             if PlayerController.WasInputKeyJustPressed(self, KEYS["F9"]):
-                campaign.load_game(mode, 5)
+                campaign.load_game(sim, 5)
                 return
         if mode.won and PlayerController.WasInputKeyJustPressed(self, KEYS["Enter"]):
             if Actor.HasAuthority(self):
-                campaign.advance(mode)
+                campaign.advance(sim)
+            else:
+                self.to_server_advance()
             return
         if not mode.networked and PlayerController.WasInputKeyJustPressed(self, KEYS["R"]):
-            mode.restart()
+            sim.restart()
         if PlayerController.WasInputKeyJustPressed(self, KEYS["Tab"]):
             mode.show_map = not mode.show_map
         if ps.dead or mode.won:
@@ -238,6 +333,9 @@ class DoomController(PlayerController):
         movement = as_(CharacterMovementComponent, player.CharacterMovement)
         movement.MaxWalkSpeed = RUN_SPEED if run else WALK_SPEED
         movement.MaxFlySpeed = RUN_SPEED if run else WALK_SPEED
+        if run != self.sent_run and not Actor.HasAuthority(self):
+            self.sent_run = run
+            self.to_server_run(run)
         Pawn.AddMovementInput(player, KismetMathLibrary.MakeVector(math.cos(yaw), math.sin(yaw), 0.0), forward, False)
         Pawn.AddMovementInput(player, KismetMathLibrary.MakeVector(-math.sin(yaw), math.cos(yaw), 0.0), right, False)
         current = ps.weapon
@@ -256,11 +354,22 @@ class DoomController(PlayerController):
         if current != ps.weapon:
             if Actor.HasAuthority(self):
                 ps.weapon = current
+            else:
+                self.to_server_weapon(current)
         held = PlayerController.IsInputKeyDown(self, KEYS["LeftMouseButton"])
         if Actor.HasAuthority(self):
             ps.fire_held = held
             if held:
-                mode.fire(ps)
+                sim.fire(ps)
+        else:
+            if held != self.sent_fire:
+                self.sent_fire = held
+                self.to_server_fire(held)
+            if held:
+                aim = mode.aim_direction(player, current)
+                self.to_server_aim(aim.x, aim.y, aim.z)
         if PlayerController.WasInputKeyJustPressed(self, KEYS["E"]):
             if Actor.HasAuthority(self):
-                mode.use(ps)
+                sim.use(ps)
+            else:
+                self.to_server_use(Controller.GetControlRotation(self).yaw)

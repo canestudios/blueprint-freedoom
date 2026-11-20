@@ -160,6 +160,16 @@ def run_bench(mode: DoomHangarMode, name: str, count: int) -> tuple[float, float
         seconds, checksum = bench.bench_where_am_i(mode, count)
     elif name == "snapshot":
         seconds, checksum = bench.bench_snapshot(mode, count)
+    elif name == "mover_values":
+        seconds, checksum = bench.bench_mover_values(mode, count)
+    elif name == "intermission_stats":
+        seconds, checksum = bench.bench_intermission_stats(mode, count)
+    elif name == "surface_normals":
+        seconds, checksum = bench.bench_surface_normals(mode, count)
+    elif name == "sector_factor":
+        seconds, checksum = bench.bench_sector_factor(mode, count)
+    elif name == "hash_noise":
+        seconds, checksum = bench.bench_hash_noise(mode, count)
     else:
         return 0.0, 0.0, False
     return seconds, checksum, True

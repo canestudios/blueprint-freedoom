@@ -5,9 +5,9 @@ DoomPlayerState of the player at this machine (level.PLAYER_FIELDS); here the fu
 player state (`mode.primary()`).
 """
 
-from doom import dataset, geometry, lighting, rng
+from doom import dataset, geometry, lighting, net, rng
 from doom.common import KEYS, SCALE
-from doom.data import AnimatedMaterial, CeilingState, DoomSave, DoorState, Inventory, MoverState, SavedThing
+from doom.data import AnimatedMaterial, CeilingState, DoomSave, DoorState, IntermissionRow, IntermissionStats, Inventory, MoverState, SavedThing
 from doom.hud import DoomHUD
 from doom.level import LevelRuntime
 from doom.mode import DoomHangarMode
@@ -23,6 +23,7 @@ from doom.rules import (
     WEAPONS,
     map_heading,
     next_map,
+    par_time,
     read_save,
     save_path,
     write_save,
@@ -46,43 +47,58 @@ def freeze(pawn: Actor, moving: bool, flying: bool) -> None:
         )
 
 
-def enter_menu(mode: DoomHangarMode, screen: str = "main") -> None:
+def enter_menu(mode: LevelRuntime, screen: str = "main") -> None:
     mode.menu = screen
     mode.menu_row = 1 if screen == "save" else 0
     if mode.networked:
         return  # a network game cannot be paused
     freeze(GameplayStatics.GetPlayerPawn(PlayerIndex=0), False, False)
-    for enemy in mode.enemies:
+    for enemy in cast(DoomHangarMode, mode).enemies:  # the single-player game's mode is the simulation
         if valid(enemy):
             freeze(enemy, False, False)
 
 
-def leave_menu(mode: DoomHangarMode) -> None:
+def leave_menu(mode: LevelRuntime) -> None:
     mode.menu = ""
     if mode.networked:
         return
     primary = mode.primary()
     if primary is not None and not primary.dead:
         freeze(GameplayStatics.GetPlayerPawn(PlayerIndex=0), True, False)
-    for enemy in mode.enemies:
+    for enemy in cast(DoomHangarMode, mode).enemies:  # the single-player game's mode is the simulation
         if valid(enemy) and not enemy.dead:
             freeze(enemy, True, enemy.type_id in (3005, 3006))
 
 
-def load_level(mode: DoomHangarMode, marker: str, skill: int, carry: Inventory = Inventory()) -> None:
-    """Start a map. `carry` is the single player's inventory (its `kept` flag false for a fresh start, Python's
-    None). The co-op inventories (Python's `players`) belong to the network game, which is not ported yet."""
+ENDING_DELAY = 12.0  # seconds a co-op game shows the end of an episode before the next one starts
+
+
+def load_level(
+    mode: DoomHangarMode,
+    marker: str,
+    skill: int,
+    carry: Inventory = Inventory(),
+    players: dict[int, Inventory] = {},
+) -> None:
+    """Start a map. `carry` is the single player's inventory; `players` the co-op ones by start index. An
+    inventory whose `kept` flag is false is Python's None (a fresh start)."""
     if marker not in mode.maps or skill < 1 or skill > 5:
         return
     mode.music.stop()
     mode.clear_level()
     mode.marker = marker
     mode.skill = skill
-    mode.level_serial += 1
+    mode.level_serial += 1  # clients rebuild their copy of the level
     mode.load_data(marker)
     mode.build()
     mode.restart()
-    if carry.kept:
+    # Co-op marines keep their own inventories; joiners and dead marines start fresh.
+    if players:
+        for ps in mode.players():
+            saved, found = players.find(ps.start_index)
+            if found and saved.kept:
+                apply_inventory(ps, saved)
+    elif carry.kept:
         primary = mode.primary()
         if primary is not None:
             apply_inventory(primary, carry)
@@ -125,8 +141,20 @@ def apply_inventory(ps: DoomPlayerState, state: Inventory) -> None:
         ps.weapons.add(weapon)
 
 
-# `carry_over` (what a co-op marine takes to the next map), `next_episode` and `intermission_stats` belong to the
-# network game, which is not ported yet.
+def carry_over(ps: DoomPlayerState) -> Inventory:
+    """What a marine takes to the next map.
+
+    Health, armor, weapons and ammo stay; keys and powerups go, and so does the automap power. A marine
+    that is dead when the exit is used starts the next map like a new one (pistol, 100 health): Python's None,
+    an inventory whose `kept` flag is false here.
+    """
+    if ps.dead:
+        return Inventory()
+    kept = inventory(ps)
+    kept.powers = [0.0, 0.0, 0.0, 0.0]  # invulnerability, invisibility, suit, light visor
+    kept.berserk = False
+    kept.all_map = False
+    return kept
 
 
 def ending_music(marker: str) -> str:
@@ -144,23 +172,61 @@ def finish_level(mode: DoomHangarMode, secret: bool = False) -> None:
 
 
 def advance(mode: DoomHangarMode) -> None:
-    """The next map after an exit (the network game's way to move everyone on is not ported yet)."""
+    if mode.networked and mode.finished_episode:
+        return  # the episode's end is on the screens: the server moves on by itself
     marker = next_map(mode.marker, mode.secret_exit)
     if marker == "":
         mode.finished_episode = True
         mode.music.play(ending_music(mode.marker))
-        mode.menu = "ending"
+        if mode.networked:  # nobody pauses: every screen shows the end, then the next episode begins
+            mode.ending_timer = ENDING_DELAY
+        else:
+            mode.menu = "ending"
+        return
+    if mode.networked:
+        # Python's `carried` is None without carry-over: an empty map here.
+        carried: dict[int, Inventory] = {}
+        if mode.match().carry_inventory:
+            for ps in mode.players():
+                carried[ps.start_index] = carry_over(ps)
+        load_level(mode, marker, mode.skill, players=carried)
         return
     primary = mode.primary()
-    carried = Inventory()
+    kept = Inventory()  # Python's inventory(mode), which reads the player at this machine
     if primary is not None:
-        carried = inventory(primary)
-    load_level(mode, marker, mode.skill, carried)
+        kept = inventory(primary)
+    load_level(mode, marker, mode.skill, kept)
     save_game(mode, 0)
+
+
+def next_episode(mode: DoomHangarMode) -> None:
+    """A co-op game after the end of an episode: the first map of the next one (E4 returns to E1), all new."""
+    load_level(mode, f"E{int(mode.marker[1]) % 4 + 1}M1", mode.skill)
 
 
 def secret_total(mode: LevelRuntime) -> int:
     return int(sum(sector.special == 9 for sector in mode.data.sectors))
+
+
+def intermission_stats(mode: LevelRuntime) -> IntermissionStats:
+    """The network intermission: percentages per marine, or a deathmatch's frags."""
+    total_kills = max(1, mode.total)
+    total_items = max(1, mode.total_items)
+    total_secrets = max(1, secret_total(mode))
+    rows: list[IntermissionRow] = []
+    for ps in net.players():
+        rows.append(IntermissionRow(
+            ps.start_index + 1,
+            ps.kills,
+            ps.items,
+            ps.secret_found,
+            ps.kills * 100 // total_kills,
+            ps.items * 100 // total_items,
+            ps.secret_found * 100 // total_secrets,
+            ps.frags,
+            list(ps.frag_table),  # deathmatch: how often it killed each marine (by start)
+        ))
+    return IntermissionStats(mode.marker, rows, int(mode.elapsed), par_time(mode.marker), mode.match().count_frags)
 
 
 # -- saves -----------------------------------------------------------------------------------------------------
@@ -543,20 +609,21 @@ def setup_graphics(mode: DoomHangarMode) -> dict[int, str]:
     return {row: lump for row, lump in choices.items() if lump in mode.data.sprites}
 
 
-def draw_graphic(hud: DoomHUD, mode: DoomHangarMode, lump: str, x: float, y: float, scale: float) -> None:
+def draw_graphic(hud: DoomHUD, mode: LevelRuntime, lump: str, x: float, y: float, scale: float) -> None:
     """A menu graphic at its own proportions, `scale` times its size in the 320-wide original."""
     info = mode.data.sprites[lump]
     width, height = info.width, info.height
     hud.image(mode, lump, x, y, width * scale, height * scale)
 
 
-def menu_rows(mode: DoomHangarMode) -> list[str]:
+def menu_rows(mode: LevelRuntime) -> list[str]:
     if mode.menu == "setup":
-        e, m = mode.selected_episode, mode.selected_map
+        sim = cast(DoomHangarMode, mode)  # only the single-player menu has this screen
+        e, m = sim.selected_episode, sim.selected_map
         return [
             f"EPISODE: {e}",
             f"MAP: {map_heading(f'E{e}M{m}')}",
-            f"DIFFICULTY: {mode.selected_skill}",
+            f"DIFFICULTY: {sim.selected_skill}",
             "START GAME",
         ]
     if mode.menu in ("save", "load"):
@@ -573,7 +640,7 @@ def pressed(controller: DoomController, key: str) -> bool:
     return PlayerController.WasInputKeyJustPressed(controller, KEYS[key])
 
 
-def menu_input(mode: DoomHangarMode, controller: DoomController) -> None:
+def menu_input(mode: LevelRuntime, controller: DoomController) -> None:
     if mode.menu == "ending":
         if pressed(controller, "Enter") or pressed(controller, "Escape"):
             enter_menu(mode)
@@ -586,14 +653,16 @@ def menu_input(mode: DoomHangarMode, controller: DoomController) -> None:
     delta = int(pressed(controller, "Right") or pressed(controller, "D")) - int(
         pressed(controller, "Left") or pressed(controller, "A")
     )
+    # The single-player menus' screens change the simulation (a client's menu has only the main screen).
+    sim = cast(DoomHangarMode, mode)
     if mode.menu == "setup" and delta and mode.menu_row < 3:
         # Python picks the field and its limit by the row and sets it by name (setattr).
         if mode.menu_row == 0:
-            mode.selected_episode = (mode.selected_episode - 1 + delta) % 4 + 1
+            sim.selected_episode = (sim.selected_episode - 1 + delta) % 4 + 1
         elif mode.menu_row == 1:
-            mode.selected_map = (mode.selected_map - 1 + delta) % 9 + 1
+            sim.selected_map = (sim.selected_map - 1 + delta) % 9 + 1
         else:
-            mode.selected_skill = (mode.selected_skill - 1 + delta) % 5 + 1
+            sim.selected_skill = (sim.selected_skill - 1 + delta) % 5 + 1
     row = rows[mode.menu_row]
     if mode.menu == "main" and delta and row.startswith("LIGHTING"):
         lighting.toggle(mode)
@@ -622,13 +691,13 @@ def menu_input(mode: DoomHangarMode, controller: DoomController) -> None:
         return
     if mode.menu == "setup":
         if mode.menu_row == 3:
-            load_level(mode, f"E{mode.selected_episode}M{mode.selected_map}", mode.selected_skill)
-            save_game(mode, 0)
+            load_level(sim, f"E{sim.selected_episode}M{sim.selected_map}", sim.selected_skill)
+            save_game(sim, 0)
     elif mode.menu == "save":
-        if mode.menu_row != 0 and save_game(mode, mode.menu_row):
+        if mode.menu_row != 0 and save_game(sim, mode.menu_row):
             leave_menu(mode)
     elif mode.menu == "load":
-        load_game(mode, mode.menu_row)
+        load_game(sim, mode.menu_row)
     elif mode.menu_row == 0:
         enter_menu(mode, "setup")
     elif mode.menu_row == 1:
@@ -647,7 +716,7 @@ def menu_input(mode: DoomHangarMode, controller: DoomController) -> None:
         KismetSystemLibrary.ExecuteConsoleCommand(Command="quit")
 
 
-def draw_menu(hud: DoomHUD, mode: DoomHangarMode, width: int, height: int) -> None:
+def draw_menu(hud: DoomHUD, mode: LevelRuntime, width: int, height: int) -> None:
     HUD.DrawRect(hud, KismetMathLibrary.MakeColor(0.04, 0.01, 0.01, 1.0), 0.0, 0.0, float(width), float(height))
     scale = min(width / 800, height / 600)
     x, y = width * 0.12, height * 0.25
@@ -666,7 +735,9 @@ def draw_menu(hud: DoomHUD, mode: DoomHangarMode, width: int, height: int) -> No
         return
     rows = menu_rows(mode)
     step, text = (48, 1.5) if len(rows) <= 6 else (34, 1.15)  # the lighting sliders add rows
-    graphics: dict[int, str] = setup_graphics(mode) if mode.menu == "setup" else {}
+    graphics: dict[int, str] = {}
+    if mode.menu == "setup":  # Python's `setup_graphics(mode) if mode.menu == "setup" else {}`
+        graphics = setup_graphics(cast(DoomHangarMode, mode))
     for i, row in enumerate(rows):
         colour = red if i == mode.menu_row else white
         if i in graphics:
@@ -686,7 +757,7 @@ def draw_menu(hud: DoomHUD, mode: DoomHangarMode, width: int, height: int) -> No
 
 
 def draw_thermometer(
-    hud: DoomHUD, mode: DoomHangarMode, key: str, x: float, y: float, scale: float, colour: LinearColor
+    hud: DoomHUD, mode: LevelRuntime, key: str, x: float, y: float, scale: float, colour: LinearColor
 ) -> None:
     """Doom's options-menu slider (M_THERM* graphics, a plain bar without them)."""
     index, count = lighting.slider_position(key)

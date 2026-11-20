@@ -9,8 +9,8 @@ from doom.world import DoomBarrel, DoomSprite
 
 
 class DoomProjectile(DoomSprite):
-    dx: float  # where it flies (map plane): the sprite turns with it
-    dy: float
+    dx: float = replicated(1.0)  # where it flies (map plane): clients turn its sprite
+    dy: float = replicated(0.0)
     dz: float
     shooter: Actor
     friendly: bool
@@ -63,9 +63,14 @@ class DoomProjectile(DoomSprite):
         self.image(key)
 
     def tick(self, delta_seconds: float) -> None:
-        mode = mode_now()
-        if mode is None or mode.paused() or not self.configured:
+        runtime = mode_now()
+        if not Actor.HasAuthority(self):
+            if runtime is not None and runtime.ready and self.pose:
+                self.show(self.pose)  # a replica only turns towards the local camera
             return
+        if runtime is None or runtime.paused() or not self.configured:
+            return
+        mode = cast(DoomHangarMode, runtime)  # only the server's projectile flies
         self.age += delta_seconds
         states = PROJECTILE_STATES[self.family]
         if self.stage == "explosion":
@@ -113,7 +118,7 @@ class DoomProjectile(DoomSprite):
         self.stage = "explosion"
         self.age = 0.0
         self.image(states.impact[0].key)
-        mode.sound("DSBAREXP" if self.radius else "DSFIRXPL", 0.6)
+        mode.sound("DSBAREXP" if self.radius else "DSFIRXPL", 0.6, at=Actor.K2_GetActorLocation(self))
 
     def bfg_spray(self, mode: DoomHangarMode) -> None:
         owner = self.shooter

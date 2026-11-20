@@ -7,9 +7,9 @@ The second half (from `prepare_scene`) works on a level loaded with a seeded gen
 drives whole frames of the game for the frame comparison.
 """
 
-from doom import animation, campaign, common, console, geometry, rng, specials, visual, world
+from doom import animation, campaign, common, console, geometry, lighting, rng, specials, visual, world
 from doom.animation import WALK_STATES
-from doom.data import Inventory
+from doom.data import IntermissionStats, Inventory
 from doom.mode import DoomHangarMode
 from doom.monsters import DoomDemon
 from doom.player import DoomController, DoomMarine
@@ -711,6 +711,79 @@ def bench_snapshot(mode: DoomHangarMode, count: int) -> tuple[float, float]:
     for i in range(count):
         state = campaign.snapshot(mode)
         total += len(state.objects) + 1000 * len(state.doors) + 1000000 * len(state.movers)
+    return clock() - started, total
+
+
+def bench_mover_values(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    values: list[float] = []
+    started = clock()
+    for i in range(count):
+        values = geometry.mover_values(mode)
+        total += len(values)
+    elapsed = clock() - started
+    for value in values:
+        total += value
+    return elapsed, total
+
+
+def bench_intermission_stats(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    stats = IntermissionStats()
+    started = clock()
+    for i in range(count):
+        stats = campaign.intermission_stats(mode)
+        total += len(stats.rows)
+    elapsed = clock() - started
+    for row in stats.rows:
+        total += row.player + row.kills + row.items + row.secrets + row.kills_percent + row.items_percent
+        total += row.secrets_percent + row.frags
+        for victims in row.victims:
+            total += victims
+    total += stats.time + stats.par + len(stats.map) + (1 if stats.frags else 0)
+    return elapsed, total
+
+
+def bench_surface_normals(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    """The normals of the first 64 floor polygons of the map, as one section (fans of triangles)."""
+    vertices: list[Vector] = []
+    triangles: list[int] = []
+    for polygon in mode.data.polygons[:64]:
+        base = len(vertices)
+        for p in polygon.points:
+            vertices.append(common.vec(p.x, p.y, mode.sector_floor(polygon.sector)))
+        for i in range(1, len(polygon.points) - 1):
+            triangles.append(base)
+            triangles.append(base + i)
+            triangles.append(base + i + 1)
+    total = 0.0
+    normals: list[Vector] = []
+    started = clock()
+    for i in range(count):
+        normals = lighting.surface_normals(vertices, triangles)
+        total += len(normals)
+    elapsed = clock() - started
+    for n in normals:
+        total += n.x + 2 * n.y + 3 * n.z
+    return elapsed, total
+
+
+SECTOR_SPECIALS: list[int] = [1, 2, 3, 8, 12, 13, 17]
+
+
+def bench_sector_factor(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += lighting.sector_factor(SECTOR_SPECIALS[i % 7], i * 0.01, (i & 31) * 1.37)
+    return clock() - started, total
+
+
+def bench_hash_noise(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += lighting.hash_noise(i * 0.37)
     return clock() - started, total
 
 

@@ -17,7 +17,7 @@ centres); with Freedoom the counts and centres are Freedoom's and the first mons
 does not depend on the roll. The monsters are woken by hand to hunt for a while: few of E1M1's hear the start.
 
 Left out: drawing (the test editor has no renderer; the README says how the screens were checked), the lit
-mode's sliders (`lighting.supported()` is always false here: only the refusal is checked) and keys
+mode's sliders (`lighting.supported()` is false with the project's settings: only the refusal is checked) and keys
 (the menus and the console are called directly, nothing presses a key).
 """
 
@@ -208,7 +208,7 @@ check("the music track was found", get(music, "error") == 0 and get(music, "curr
 check("the music plays", call(music, "ready"), get(music, "current"))
 check("sounds load", unreal.load_object(None, content + "/sounds/DSITEMUP.DSITEMUP") is not None)
 check("the title screen is shown", get(mode, "menu") == "main" and not get(mode, "started"))
-check("the lit mode is refused (not ported)", not libcall("lighting", "supported")
+check("the lit mode is refused (the project leaves Lumen off)", not libcall("lighting", "supported")
       and not libcall("lighting", "active"))
 check("the status bar's texture loads", call(mode, "texture", "STBAR", True) is not None)
 data["total"] = total
@@ -372,7 +372,7 @@ length = math.hypot(dx, dy)
 x, y = (a.x + b.x) / 2 + dy / length * 30, (a.y + b.y) / 2 - dx / length * 30
 marine.set_actor_location(vec(x, y, call(mode, "floor", x, y) + 29), False, True)
 controller.set_control_rotation(unreal.Rotator(0.0, 0.0, -math.degrees(math.atan2(dx, -dy))))
-call(mode, "use", ps)
+call(mode, "use", ps, 3.4e38)  # the port's stand-in for Python's yaw=None
 check("the exit switch ends the level", get(mode, "won"))
 put(mode, "won", False)
 '''
@@ -812,7 +812,7 @@ check("IDCLEV12 warps to E1M2", answer == "WARPED TO E1M2" and get(mode, "marker
       and get(mode, "menu") == "console", (answer, get(mode, "marker"), get(mode, "menu")))
 put(mode, "menu", "")
 ps = call(mode, "primary")
-libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps))
+libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps), {})
 put(mode, "testing", True)
 check("E1M1 loads again", get(mode, "marker") == "E1M1")
 '''
@@ -955,7 +955,7 @@ libcall("campaign", "advance", mode)
 check("the episode's end", get(mode, "menu") == "ending" and get(mode, "finished_episode"))
 libcall("campaign", "enter_menu", mode, "main")
 ps = call(mode, "primary")
-libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps))
+libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps), {})
 put(mode, "testing", True)
 '''
 
@@ -1002,7 +1002,7 @@ if table("dataset_CONTENT") != "/Game/DoomLocal":
     cases = [("E2M5", 141, True), ("E2M3", 77, False)]
 for marker, special, slows in cases:
     ps = call(mode, "primary")
-    libcall("campaign", "load_level", mode, marker, 3, libcall("campaign", "inventory", ps))
+    libcall("campaign", "load_level", mode, marker, 3, libcall("campaign", "inventory", ps), {})
     put(mode, "testing", True)
     await frames(20)
     if not check(f"{marker} loads", get(mode, "marker") == marker and get(mode, "ready"), get(mode, "marker")):
@@ -1068,7 +1068,7 @@ for marker, special, slows in cases:
 ps = call(mode, "primary")
 put(ps, "dead", False)
 put(ps, "health", 100)
-libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps))
+libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps), {})
 check("E1M1 loads again", get(mode, "marker") == "E1M1" and get(mode, "ready"))
 '''
 
@@ -1088,7 +1088,7 @@ check("restart places the marine", get(mode, "positioned"))
 STEPS["maps"] = '''
 for marker in get(mode, "maps"):
     ps = call(mode, "primary")
-    libcall("campaign", "load_level", mode, marker, 3, libcall("campaign", "inventory", ps))
+    libcall("campaign", "load_level", mode, marker, 3, libcall("campaign", "inventory", ps), {})
     await frames(10)
     check(marker + " loads, builds and places the marine",
           get(mode, "marker") == marker and get(mode, "ready") and get(mode, "positioned")

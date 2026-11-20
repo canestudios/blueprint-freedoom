@@ -5,31 +5,45 @@
 effect and sector queries the rest of the game makes through `mode_now()` mean the same on either side.
 """
 
-from doom import campaign, dataset, geometry, lighting, pylib, specials
-from doom.common import CEILING_KEY, FLOOR_KEY, SCALE, TIC, player_now, section, vec
-from doom.data import AnimatedMaterial, ButtonList, MapData, ScrollMaterial, SectorHit
+from doom import campaign, dataset, geometry, lighting, net, pylib, specials
+from doom.common import CEILING_KEY, FLOOR_KEY, SCALE, TIC, player_now, ray, section, vec
+from doom.data import AnimatedMaterial, ButtonList, MapData, MatchRules, MoverRef, ScrollMaterial, SectorHit
 from doom.records import Bucket, Ceiling, ClearanceFace, Door, Mover, SkyFace, WallFace
 from doom.animation import EFFECT_STATES
+from doom.mode import weapon_aim_x
+from doom.monsters import DoomDemon
 from doom.music import DoomMusic
 from doom.player import DoomMarine
-from doom.state import INVULNERABILITY, DoomPlayerState
-from doom.world import DoomEffect, DoomGeometry
+from doom.rules import COOP, MATCH_RULES
+from doom.state import INVULNERABILITY, DoomGameState, DoomPlayerState
+from doom.visual import hud_layout
+from doom.world import DoomBarrel, DoomEffect, DoomGeometry
+
+# Python's `at=None` of `sound`: no place, heard at full volume (an x no map reaches).
+NOWHERE_X = 1.0e30
 
 
 class LevelRuntime(Actor):
-    """Level state and queries shared by `DoomHangarMode` and `DoomGameState`."""
+    """Level state and queries shared by `DoomHangarMode` and `DoomGameState`.
+
+    The level's totals and flags are declared here as the game state replicates them: Python's game state
+    declares them again as replicated properties, which a Blueprint child cannot. The game mode is an actor
+    that never replicates, so its copies stay on the server.
+    """
 
     music = component(DoomMusic)
     data: MapData
-    marker: str
-    skill: int
+    marker: str = rep_notify("", "on_level")
+    skill: int = replicated(3)
     testing: bool
     started: bool
     positioned: bool
     loaded_map: bool
     ready: bool  # the level is built (a client waits for the server's map)
     networked: bool  # a listen server or a client: nothing pauses, and there is more than one player
-    match_name: str  # the network game mode (rules.MATCH_RULES); the game state replicates it
+    match_name: str = replicated("coop")  # the network game mode (rules.MATCH_RULES); the game state replicates it
+    maps: list[str]
+    finished_episode: bool = replicated(False)
     # Everything local to this machine's copy of the level (nothing here replicates).
     menu: str
     menu_row: int
@@ -62,14 +76,14 @@ class LevelRuntime(Actor):
     console_history: list[str]
     console_history_index: int
     # The level's totals and flags (the game mode's; the game state replicates them).
-    won: bool
-    kills: int
-    item_count: int
-    total: int
-    total_items: int
+    won: bool = replicated(False)
+    kills: int = replicated(0)
+    item_count: int = replicated(0)
+    total: int = replicated(0)
+    total_items: int = replicated(0)
     secrets: set[int]
-    secret_exit: bool
-    level_serial: int
+    secret_exit: bool = replicated(False)
+    level_serial: int = rep_notify(0, "on_level")
     triggered: set[int]
     # Pathfinding memo, valid for one `geo_version` (bumped when a door or a mover changes).
     geo_version: int
@@ -87,13 +101,34 @@ class LevelRuntime(Actor):
     geo_walls: dict[int, IntList]
     geo_clearances: dict[int, IntList]
     geo_skies: dict[int, IntList]
+    mover_order_cache: list[MoverRef]  # geometry.mover_order
+    mover_order_ready: bool
     wall_geometry: DoomGeometry
     sky_geometry: DoomGeometry
     clearance_geometry: DoomGeometry
 
+    def match(self) -> MatchRules:
+        """The rules of the network game mode being played."""
+        found, known = MATCH_RULES.find(self.match_name)
+        if known:
+            return found
+        return COOP
+
     def paused(self) -> bool:
         """The single-player menu stops the game; in a network game nothing can."""
         return self.menu != "" and not self.networked
+
+    def everyone_dead(self) -> bool:
+        players = net.players()
+        if not players:
+            return False
+        for ps in players:
+            if not ps.dead:
+                return False
+        return True
+
+    def marines(self) -> list[DoomMarine]:
+        return net.marines()
 
     def primary(self) -> DoomPlayerState:
         """The DoomPlayerState of the player at this machine (player controller 0)."""
@@ -176,10 +211,13 @@ class LevelRuntime(Actor):
     def build_portals(self) -> None:
         """The monsters' path graph; only the simulation (the game mode) has one."""
 
-    def tell(self, text: str, seconds: float = 1.5) -> None:
-        """Put a message on the screen of the player at this machine."""
-        self.notice = text
-        self.notice_timer = seconds
+    def tell(self, who: DoomPlayerState, text: str, seconds: float = 1.5) -> None:
+        """Put a message on a player's screen (everyone's when `who` is None)."""
+        if who is None:
+            self.notice = text
+            self.notice_timer = seconds
+        else:
+            who.notify(text, seconds)
 
     def play_sound(self, key: str, volume: float = 0.8) -> None:
         """Play a one-shot sound on this machine only."""
@@ -189,9 +227,31 @@ class LevelRuntime(Actor):
         if sound is not None:
             GameplayStatics.PlaySound2D(Sound=sound, VolumeMultiplier=volume)
 
-    def sound(self, key: str, volume: float = 0.8) -> None:
-        """A game sound (heard by everyone in a network game, which is not ported yet)."""
-        self.play_sound(key, volume)
+    def game_state(self) -> DoomGameState:
+        """The replicated Doom game state of this world (see `DoomGameState`)."""
+        return cast(DoomGameState, GameplayStatics.GetActorOfClass(ActorClass=DoomGameState))
+
+    def sound(
+        self, key: str, volume: float = 0.8, at: Vector = KismetMathLibrary.MakeVector(1.0e30, 0.0, 0.0),
+        who: DoomPlayerState = None,
+    ) -> None:
+        """A game sound: heard by everyone (louder near `at`), or only by player `who`. `at` with an x of
+        NOWHERE_X is Python's None: no place."""
+        if not net.networked():
+            self.play_sound(key, volume)
+            return
+        if who is not None:
+            who.hear(key, volume)
+        else:
+            gs = self.game_state()
+            if gs is not None:
+                positional = at.x != NOWHERE_X
+                x, y, z = (at.x, at.y, at.z) if positional else (0.0, 0.0, 0.0)
+                gs.mc_sound(key, volume, x, y, z, positional)
+
+    def on_level(self) -> None:
+        """The map or its serial arrived: a client's game state rebuilds its level (DoomGameState.on_level).
+        Declared here because the replicated `marker` and `level_serial` are."""
 
     def spawn_effect(self, name: str, location: Vector) -> DoomEffect:
         """Spawn a short-lived effect (puff, blood, teleport flash) on this machine only."""
@@ -215,8 +275,12 @@ class LevelRuntime(Actor):
         CameraComponent.AddOrUpdateBlendable(player.camera, self.invulnerability_material, 1.0 if active else 0.0)
 
     def effect(self, name: str, location: Vector) -> None:
-        """A short-lived effect everywhere (a multicast in a network game, which is not ported yet)."""
-        self.spawn_effect(name, location)
+        """A short-lived effect everywhere (a multicast when networked)."""
+        gs = self.game_state()
+        if not net.networked() or gs is None:
+            self.spawn_effect(name, location)
+            return
+        gs.mc_effect(name, location.x, location.y, location.z)
 
     def texture(self, key: str, sprite: bool = False) -> Texture:
         cache_key = ("s|" if sprite else "t|") + key
@@ -240,6 +304,8 @@ class LevelRuntime(Actor):
             MaterialInstanceDynamic.SetTextureParameterValue(mat, "DoomTexture", self.texture(key, sprite))
             if sky:  # the flat colour the sky fades to above the texture's top row
                 MaterialInstanceDynamic.SetVectorParameterValue(mat, "SkyTopColor", dataset.manifest().sky_top[key])
+            if lighting.active() and not sky:
+                lighting.tune_surface(mat, sprite, key)
             self.materials[cache_key] = mat
             if not sprite:
                 campaign.register_animation(self, mat, key)
@@ -534,3 +600,61 @@ class LevelRuntime(Actor):
         section(sky.mesh, 0, sphere, triangles, sphere_uv, 1.0, self.material("SKY" + episode, False, -1, False, True), False)
         self.geometry.append(sky)
         self.ready = True
+
+    def aim_targets(self) -> list[Actor]:
+        """Live monsters and barrels, as this machine sees them (replicas on a client)."""
+        found: list[Actor] = []
+        for actor in GameplayStatics.GetAllActorsOfClass(ActorClass=DoomDemon):
+            if valid(actor):
+                found.append(actor)
+        for actor in GameplayStatics.GetAllActorsOfClass(ActorClass=DoomBarrel):
+            if valid(actor):
+                found.append(actor)
+        return found
+
+    def aim_direction(self, player: DoomMarine, weapon: str) -> Vector:
+        """Project the HUD weapon's x position through the camera; preserve camera pitch."""
+        forward = SceneComponent.GetForwardVector(player.camera)
+        right = SceneComponent.GetRightVector(player.camera)
+        screen_x = weapon_aim_x(weapon, self)
+        controller = GameplayStatics.GetPlayerController(PlayerIndex=0)
+        width, height = PlayerController.GetViewportSize(controller)
+        scale = 1.0
+        if width and height:
+            scale, left, top = hud_layout(width, height)
+        half = width / 2 if width else 160.0
+        offset = (screen_x - 160) * scale / half * math.tan(math.radians(as_(float, player.camera.FieldOfView) / 2))
+        direction = forward + right * offset
+        direction = direction / KismetMathLibrary.VSize(direction)
+        # Classic vertical autoaim, without pulling shots sideways away from the weapon.
+        if abs(forward.z) < 0.01:
+            origin = SceneComponent.K2_GetComponentLocation(player.camera)
+            ignore: list[Actor] = [player]
+            found = False
+            best_along = math.inf
+            best_slope = 0.0
+            for target in self.aim_targets():
+                demon = cast(DoomDemon, target)
+                barrel = cast(DoomBarrel, target)
+                if (demon is not None and demon.dead) or (barrel is not None and barrel.exploded):
+                    continue
+                delta = Actor.K2_GetActorLocation(target) - origin
+                along = delta.x * direction.x + delta.y * direction.y
+                across = abs(delta.x * direction.y - delta.y * direction.x)
+                radius = 10 * SCALE
+                if demon is not None:
+                    radius = CapsuleComponent.GetScaledCapsuleRadius(demon.CapsuleComponent)
+                if along <= 0 or across > radius:
+                    continue
+                slope = delta.z / along
+                if abs(slope) > 0.625:
+                    continue
+                hit, point = ray(origin, Actor.K2_GetActorLocation(target), ignore)
+                if hit == target and (not found or along < best_along or (along == best_along and slope < best_slope)):
+                    found = True
+                    best_along = along
+                    best_slope = slope
+            if found:
+                direction = KismetMathLibrary.MakeVector(direction.x, direction.y, best_slope)
+                direction = direction / KismetMathLibrary.VSize(direction)
+        return direction

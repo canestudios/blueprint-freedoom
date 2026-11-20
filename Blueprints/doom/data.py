@@ -206,6 +206,9 @@ class ManifestData(PrimaryDataAsset):
     map_names: dict[str, str]
     par_times: dict[str, int]
     sky_top: dict[str, LinearColor]
+    # The mean colour of a glowing texture's glowing pixels (lighting.panel_colour), measured by the bake from
+    # the texture's PNG: a Blueprint cannot read a PNG. A texture without any is absent.
+    panel_colours: dict[str, LinearColor]
     source_sha256: str
 
 
@@ -311,6 +314,127 @@ class Slider(Struct):
     key: str
     steps: list[float]
     neutral: int
+
+
+class RequiredSetting(Struct):
+    """A console variable the lit mode needs, its value, and the project setting that sets it."""
+
+    cvar: str
+    value: int
+    label: str
+
+
+class GlowClass(Struct):
+    """Textures that glow in the lit mode: (category, strength, chroma weight, threshold, band, name patterns)."""
+
+    name: str
+    strength: float
+    chroma: float
+    threshold: float
+    band: float
+    patterns: list[str]
+
+
+class LiquidClass(Struct):
+    """Liquids and fire: glow (as GlowClass), then the gloss Lumen reflects (roughness, specular)."""
+
+    name: str
+    strength: float
+    chroma: float
+    threshold: float
+    band: float
+    roughness: float
+    specular: float
+    patterns: list[str]
+
+
+class SurfaceSpec(Struct):
+    """What `lighting.surface_class` gives: glow strength, chroma weight, threshold, band, roughness, specular."""
+
+    strength: float
+    chroma: float
+    threshold: float
+    band: float
+    roughness: float
+    specular: float
+
+
+class ThingLight(Struct):
+    """A thing's light: colour, intensity in units, attenuation radius in cm, flicker 0..1."""
+
+    colour: LinearColor
+    units: float
+    radius: float
+    flicker: float
+
+
+class ProjectileLight(Struct):
+    """A projectile's light: colour, intensity in units, attenuation radius in cm."""
+
+    colour: LinearColor
+    units: float
+    radius: float
+
+
+class MuzzleLight(Struct):
+    """A weapon's muzzle flash: colour, units, radius, seconds."""
+
+    colour: LinearColor
+    units: float
+    radius: float
+    seconds: float
+
+
+class PanelSpot(Struct):
+    """A candidate panel light (Python's tuple): units, place, colour, radius."""
+
+    units: float
+    x: float
+    y: float
+    z: float
+    colour: LinearColor
+    radius: float
+
+
+class MoverRef(Struct):
+    """One moving sector of `geometry.mover_order` (Python's (kind, index) tuple)."""
+
+    kind: str  # door, floor or ceiling
+    index: int
+
+
+class HostOptions(Struct):
+    """What the host chose for the network game (the clients read the mode from the game state)."""
+
+    match: str  # coop, deathmatch or altdeath
+    fraglimit: int  # 0: none
+    timelimit: float  # minutes, 0: none
+    monsters: bool
+    map: str
+
+
+class IntermissionRow(Struct):
+    """One marine's line of the network intermission (Python's dict of a row)."""
+
+    player: int
+    kills: int
+    items: int
+    secrets: int
+    kills_percent: int
+    items_percent: int
+    secrets_percent: int
+    frags: int
+    victims: list[int]  # deathmatch: how often it killed each marine (by start)
+
+
+class IntermissionStats(Struct):
+    """The network intermission (Python's dict): the rows, the time, the par (0: none) and whether frags count."""
+
+    map: str
+    rows: list[IntermissionRow]
+    time: int
+    par: int
+    frags: bool
 
 
 class BeholdPower(Struct):

@@ -24,7 +24,7 @@ CONTROL_KEYS: dict[str, Key] = {
 }
 
 
-def initialize(mode: DoomHangarMode) -> None:
+def initialize(mode: LevelRuntime) -> None:
     mode.console_text = ""
     mode.console_lines = ["DOOM CONSOLE - F1 / ESC TO CLOSE - HELP FOR COMMANDS"]
     mode.console_history = []
@@ -46,10 +46,10 @@ def on_off(value: bool) -> str:
     return "ON" if value else "OFF"
 
 
-def execute(mode: DoomHangarMode, text: str, controller: DoomController = None) -> str:
+def execute(mode: LevelRuntime, text: str, controller: DoomController = None) -> str:
     """Run a console line on this machine. The cheats that change a marine run on the server for the player
-    that typed them: here when this machine has authority; in a network game a client sends the line to the
-    server (not ported yet). Position, automap and music commands are local to each machine."""
+    that typed them: here when this machine has authority, else the line goes over `controller` and the
+    answer comes back to the console. Position, automap and music commands are local to each machine."""
     command = "".join(text.strip().lower().split())
     if command == "help":
         return HELP
@@ -69,18 +69,17 @@ def execute(mode: DoomHangarMode, text: str, controller: DoomController = None) 
         ps = mode.primary()
         if ps is None:
             return "NO PLAYER"
-        result = apply(mode, ps, command, True)
+        result = apply(cast(DoomHangarMode, mode), ps, command, True)  # with authority, the mode is the simulation
         if command.startswith("idclev") and result.startswith("WARPED"):
             mode.menu = "console"
         return result
     if controller is None or not command.startswith("id"):
         return "UNKNOWN COMMAND - TYPE HELP"
-    # A client sends the cheat to the server (`controller.to_server_cheat`), which answers through the
-    # controller's `owner_console`: the network game is not ported yet.
-    return ""
+    controller.to_server_cheat(command)
+    return ""  # the server answers with owner_console
 
 
-def where_am_i(mode: DoomHangarMode) -> str:
+def where_am_i(mode: LevelRuntime) -> str:
     player = GameplayStatics.GetPlayerPawn(PlayerIndex=0)
     controller = GameplayStatics.GetPlayerController(PlayerIndex=0)
     if player is None or controller is None:
@@ -90,7 +89,7 @@ def where_am_i(mode: DoomHangarMode) -> str:
     return f"ANG={angle:.0f} X={x:.0f} Y={y:.0f}"
 
 
-def change_music(mode: DoomHangarMode, digits: str) -> str:
+def change_music(mode: LevelRuntime, digits: str) -> str:
     if len(digits) != 2 or not digits.isdigit() or digits[0] not in "1234" or digits[1] == "0":
         return "USAGE: IDMUSxy (EPISODE, MAP)"
     marker = f"E{digits[0]}M{digits[1]}"
@@ -166,7 +165,7 @@ def pressed(controller: DoomController, key: Key) -> bool:
     return PlayerController.WasInputKeyJustPressed(controller, key)
 
 
-def input_tick(mode: DoomHangarMode, controller: DoomController) -> None:
+def input_tick(mode: LevelRuntime, controller: DoomController) -> None:
     if pressed(controller, CONTROL_KEYS["F1"]) or pressed(controller, CONTROL_KEYS["Escape"]):
         mode.menu = ""
         return
@@ -201,7 +200,7 @@ def input_tick(mode: DoomHangarMode, controller: DoomController) -> None:
             mode.console_text = (mode.console_text + character)[:80]
 
 
-def draw(hud: DoomHUD, mode: DoomHangarMode, width: int, height: int) -> None:
+def draw(hud: DoomHUD, mode: LevelRuntime, width: int, height: int) -> None:
     scale = max(0.75, min(width / 960, height / 720))
     line_height = 22 * scale
     panel_height = min(height * 0.65, line_height * 15)

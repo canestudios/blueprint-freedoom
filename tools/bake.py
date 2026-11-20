@@ -1,6 +1,8 @@
 """Bring a data set imported by unrealpy-freedoom into this project.
 
-    python tools/bake.py [freedoom1|doom] [--source <unrealpy-freedoom checkout>]
+    python tools/bake.py [freedoom1|doom] [--source <unrealpy-freedoom checkout>] [--manifest] [E1M1 ...]
+
+`--manifest` bakes the data set's manifest only (with `--no-copy`, nothing is copied either).
 
 Copies the imported Unreal assets (textures, sprites, sounds, music, materials) and bakes every map's JSON
 into a `MapData` asset, plus the data set's `ManifestData`. The editor must be serving MCP and the Blueprint
@@ -9,6 +11,9 @@ assets must be built (python tools/build.py). Nothing this writes is committed: 
 
 from __future__ import annotations
 
+import ast
+import fnmatch
+import functools
 import json
 import shutil
 import struct
@@ -41,6 +46,55 @@ def png_top_colour(path: Path) -> tuple[float, float, float]:
         for i in range(1, len(pixels)):
             pixels[i] = [(pixels[i][c] + pixels[i - 1][c]) & 255 for c in range(channels)]
     return tuple((sum(p[c] for p in pixels) / len(pixels) / 255) ** 2.2 for c in range(3))  # type: ignore[return-value]
+
+
+@functools.cache
+def glow_classes() -> list[tuple[str, float, float, float, float, list[str]]]:
+    """`lighting.GLOW_CLASSES` of the Blueprint sources, read from the source (it is never run)."""
+    tree = ast.parse((REPO / "Blueprints" / "doom" / "lighting.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "GLOW_CLASSES":
+            assert isinstance(node.value, ast.List)
+            return [tuple(ast.literal_eval(arg) for arg in call.args) for call in node.value.elts]  # type: ignore[misc]
+    raise RuntimeError("no GLOW_CLASSES in Blueprints/doom/lighting.py")
+
+
+def panel_colour(path: Path) -> tuple[float, float, float] | None:
+    """The Python game's `lighting.panel_colour`: the mean colour of a glowing texture's glowing pixels, its
+    brightest channel scaled to 1 (None when the texture is not in a glow class or has no glowing pixel). The
+    texture's PNG is the importer's: RGBA8 rows without filtering (`wad.png_rows`)."""
+    key = path.stem
+    spec = next((g for g in glow_classes() if any(fnmatch.fnmatchcase(key, p) for p in g[5])), None)
+    if spec is None:
+        return None
+    _, _, chroma, threshold, band, _ = spec
+    data = path.read_bytes()
+    width, height = struct.unpack(">II", data[16:24])
+    pos, idat = 8, b""
+    while pos < len(data):
+        size, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        if kind == b"IDAT":
+            idat += data[pos + 8 : pos + 8 + size]
+        pos += 12 + size
+    raw = zlib.decompress(idat)
+    stride = width * 4 + 1
+    total, weight = [0.0, 0.0, 0.0], 0.0
+    for y in range(height):
+        line = raw[y * stride + 1 : (y + 1) * stride]
+        for x in range(width):
+            if line[x * 4 + 3] < 128:
+                continue
+            rgb = [line[x * 4 + c] / 255 for c in range(3)]
+            high = max(rgb)
+            t = min(1.0, max(0.0, (high + chroma * (high - min(rgb)) - threshold) / band))
+            t = t * t * (3 - 2 * t)
+            weight += t
+            for c in range(3):
+                total[c] += rgb[c] * t
+    if weight > 0 and max(total) > 0:
+        peak = max(total)
+        return total[0] / peak, total[1] / peak, total[2] / peak
+    return None
 
 
 def shape_map(data: dict) -> dict:
@@ -156,11 +210,17 @@ def main(argv: list[str]) -> int:
             r, g, b = png_top_colour(png)
             sky[f"SKY{episode}"] = {"R": r, "G": g, "B": b, "A": 1.0}
     pars = {k: int(v) for k, v in (names.get("par_times") or {}).items() if isinstance(v, (int, float)) and v > 0}
+    panels = {}
+    for png in sorted((assets / "textures").glob("*.png")):
+        colour = panel_colour(png)
+        if colour is not None:
+            panels[png.stem] = {"R": colour[0], "G": colour[1], "B": colour[2], "A": 1.0}
     values = {
         "maps": manifest["maps"],
         "map_names": {k: str(v) for k, v in (names.get("map_names") or {}).items()},
         "par_times": pars,
         "sky_top": sky,
+        "panel_colours": panels,
         "source_sha256": manifest["source_sha256"],
     }
     file = out / "manifest.json"
@@ -168,7 +228,7 @@ def main(argv: list[str]) -> int:
     jobs.append({"folder": f"/Game/{content}/bp", "name": "manifest",
                  "class": "/Game/DoomBP/ManifestData.ManifestData_C", "values": str(file)})
     only = [a for a in argv if a[:1] == "E" and len(a) == 4]
-    for marker in only or manifest["maps"]:
+    for marker in ([] if "--manifest" in argv else only or manifest["maps"]):
         data = json.loads((assets / f"{marker}.json").read_text(encoding="utf-8"))
         file = out / f"{marker}.json"
         file.write_text(json.dumps(shape_map(data)), encoding="utf-8")

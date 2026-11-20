@@ -1,4 +1,4 @@
-from doom import rng, specials
+from doom import net, rng, specials
 from doom.animation import ATTACK_FRAMES, DEATH_STATES, IDLE_STATES, PAIN, PAIN_FRAMES, WALK_STATES, state_frame
 from doom.common import ITEMS, SCALE, TIC, mode_now, player_now, ray, show_sprite, vec, xy
 from doom.data import ActionFrame, IntPair, MonsterInfo, Temper
@@ -48,11 +48,13 @@ def same_species(a: DoomDemon, b: DoomDemon) -> bool:
 
 class DoomDemon(Character):
     sprite = component(MaterialBillboardComponent, parent="CapsuleComponent")
-    # What a screen needs to draw it: which monster, which sprite frame, where it faces, whether it is dead.
-    type_id: int
-    pose: str
-    facing: float  # where it looks, in map degrees
-    dead: bool
+    # What clients need to draw it: which monster, which sprite frame, where it faces, whether it is dead.
+    type_id: int = replicated(3004)
+    pose: str = rep_notify("", "on_pose")
+    # Where it looks, in map degrees. Python keeps the server's value in `_facing` and replicates a copy
+    # (`facing_rep`) that a client's `facing` reads; one replicated variable does both here.
+    facing: float = replicated(0.0)
+    dead: bool = rep_notify(False, "on_dead")
     prefix: str
     thing_id: int
     spawn_x: float
@@ -119,8 +121,33 @@ class DoomDemon(Character):
             return found
         return MONSTER_INFO[3004]
 
+    def begin_play(self) -> None:
+        if net.networked() and Actor.HasAuthority(self):
+            net.replicate(self, True)
+        self.apply_replicated()
+
+    # -- replication ---------------------------------------------------------------------------------------
+
+    def on_pose(self) -> None:
+        self.apply_replicated()
+
+    def on_dead(self) -> None:
+        """A client's replica dies (or, for a Nightmare respawn, comes back) with the server's monster."""
+        movement = as_(CharacterMovementComponent, self.CharacterMovement)
+        if self.dead:
+            MovementComponent.StopMovementImmediately(movement)
+            CharacterMovementComponent.SetMovementMode(movement, EMovementMode.MOVE_None)
+            PrimitiveComponent.SetCollisionEnabled(self.CapsuleComponent, ECollisionEnabled.NoCollision)
+        else:
+            PrimitiveComponent.SetCollisionEnabled(self.CapsuleComponent, ECollisionEnabled.QueryAndPhysics)
+            CharacterMovementComponent.SetMovementMode(movement, EMovementMode.MOVE_Walking)
+
+    def apply_replicated(self) -> None:
+        if not Actor.HasAuthority(self):
+            self.refresh_view()
+
     def image(self, key: str) -> None:
-        """Show a frame (a Doom lump name)."""
+        """Show a frame (a Doom lump name; the server also tells the clients, through `pose`)."""
         stem = key[:5]
         if self.pose != stem:
             self.pose = stem
@@ -157,7 +184,7 @@ class DoomDemon(Character):
             self.grudge = 0.0
         if self.target is not None:
             return self.target
-        mode = mode_now()
+        mode = cast(DoomHangarMode, mode_now())
         if mode is not None:
             return mode.closest_player(self)
         return player_now()
@@ -191,7 +218,7 @@ class DoomDemon(Character):
             # Without collision a walking character would fall through the floor.
             CharacterMovementComponent.SetMovementMode(movement, EMovementMode.MOVE_None)
             PrimitiveComponent.SetCollisionEnabled(self.CapsuleComponent, ECollisionEnabled.NoCollision)
-            mode = mode_now()
+            mode = cast(DoomHangarMode, mode_now())
             if mode:
                 mode.kills += 1
                 marine = cast(DoomMarine, source)
@@ -205,7 +232,7 @@ class DoomDemon(Character):
                     drop.dropped = True
                     drop.image(ITEMS[drop.kind])
                     mode.objects.append(drop)
-                mode.sound("DSPODTH1" if self.prefix != "TROO" else "DSBGDTH1")
+                mode.sound("DSPODTH1" if self.prefix != "TROO" else "DSBGDTH1", at=Actor.K2_GetActorLocation(self))
         elif self.charge_time > 0:
             # A hit stops a charging skull; it is not in pain.
             self.charge_time = 0.0
@@ -213,9 +240,9 @@ class DoomDemon(Character):
         elif rng.randrange(256) < self.info().painchance:  # painchance is out of 256
             self.provoked = True
             self.act(PAIN_FRAMES[self.prefix].frames)
-            mode = mode_now()
+            mode = cast(DoomHangarMode, mode_now())
             if mode:
-                mode.sound(PAIN[self.prefix], 0.5)
+                mode.sound(PAIN[self.prefix], 0.5, at=Actor.K2_GetActorLocation(self))
 
     def nightmare_respawn(self, mode: DoomHangarMode) -> None:
         """Nightmare: the corpse vanishes in a teleport fog and the monster stands again at its spawn point."""
@@ -244,7 +271,7 @@ class DoomDemon(Character):
         self.image(self.prefix + "A1")
         mode.effect("teleport", corpse)
         mode.effect("teleport", spawn_point)
-        mode.sound("DSTELEPT")
+        mode.sound("DSTELEPT", at=spawn_point)
 
     def gib(self) -> None:
         """A corpse that no longer fits under a ceiling becomes a pool of blood and gibs (POL5)."""
@@ -255,7 +282,7 @@ class DoomDemon(Character):
         self.image("POL5A0")
         mode = mode_now()
         if mode is not None:
-            mode.sound("DSSLOP")
+            mode.sound("DSSLOP", at=Actor.K2_GetActorLocation(self))
 
     def act(self, frames: list[ActionFrame]) -> None:
         """Play an action (attack, pain): the monster stands still until it ends."""
@@ -398,9 +425,9 @@ class DoomDemon(Character):
             # Imps, demons, barons and cacodemons bite or claw when in reach, and shoot otherwise.
             dice: dict[str, IntPair] = {"TROO": (8, 3), "SARG": (10, 4), "BOSS": (8, 10), "HEAD": (6, 10)}
             self.damage_target(mode, other, rng.randint(1, dice[self.prefix].a) * dice[self.prefix].b)
-            mode.sound("DSCLAW", 0.35)
+            mode.sound("DSCLAW", 0.35, at=Actor.K2_GetActorLocation(self))
         elif self.prefix in ("POSS", "SPOS", "SPID"):
-            mode.sound(self.attack_sound, 0.35)
+            mode.sound(self.attack_sound, 0.35, at=Actor.K2_GetActorLocation(self))
             if hit == other:
                 self.damage_target(mode, other, rng.randint(1, 5) * 3 * (3 if self.prefix in ("SPOS", "SPID") else 1))
         elif self.prefix != "SARG":
@@ -421,7 +448,7 @@ class DoomDemon(Character):
                 "monster",
             )
             mode.objects.append(bolt)
-            mode.sound(self.attack_sound, 0.35)
+            mode.sound(self.attack_sound, 0.35, at=Actor.K2_GetActorLocation(self))
 
     def damage_target(self, mode: DoomHangarMode, other: Actor, damage: int) -> None:
         marine = cast(DoomMarine, other)
@@ -435,9 +462,13 @@ class DoomDemon(Character):
             barrel.hurt(damage, self)
 
     def tick(self, delta_seconds: float) -> None:
-        mode = mode_now()
-        if mode is None:
+        runtime = mode_now()
+        if runtime is None:
             return
+        if not Actor.HasAuthority(self):
+            self.refresh_view()  # a replica only turns towards the local camera: the server runs the monster
+            return
+        mode = cast(DoomHangarMode, runtime)  # past this point only the server's monster runs
         player = mode.closest_player(self)
         if player is None:
             return

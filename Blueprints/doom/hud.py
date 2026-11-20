@@ -16,7 +16,7 @@ from doom.world import DoomBarrel, DoomEffect, DoomSprite
 class DoomHUD(HUD):
     def image(
         self,
-        mode: DoomHangarMode,
+        mode: LevelRuntime,
         key: str,
         x: float,
         y: float,
@@ -57,7 +57,7 @@ class DoomHUD(HUD):
 
     def digits(
         self,
-        mode: DoomHangarMode,
+        mode: LevelRuntime,
         value: int,
         right: float,
         y: float,
@@ -265,8 +265,7 @@ class DoomHUD(HUD):
         if mode.won:
             HUD.DrawRect(self, KismetMathLibrary.MakeColor(0.08, 0.03, 0.02, 1.0), 0.0, 0.0, float(size_x), bottom)
             if mode.networked:
-                # The network intermission (Python's draw_intermission and draw_frag_matrix) belongs to the
-                # network game, which is not ported yet.
+                self.draw_intermission(mode, size_x)
                 return
             HUD.DrawText(
                 self,
@@ -300,7 +299,7 @@ class DoomHUD(HUD):
         and bottom from there; a Blueprint function gets them as arguments."""
         return float((x - x0 + 50) * zoom), float(bottom - (y - y0 + 50) * zoom)
 
-    def draw_automap(self, mode: DoomHangarMode, size_x: int, bottom: float) -> None:
+    def draw_automap(self, mode: LevelRuntime, size_x: int, bottom: float) -> None:
         """The automap: walls and special lines; the map power and IDDT add lines (IDDT twice, the things)."""
         HUD.DrawRect(self, KismetMathLibrary.MakeColor(0.0, 0.0, 0.0, 1.0), 0.0, 0.0, float(size_x), bottom)
         x0, y0, x1, y1 = mode.data.bounds[0], mode.data.bounds[1], mode.data.bounds[2], mode.data.bounds[3]
@@ -350,10 +349,70 @@ class DoomHUD(HUD):
             colour = WHITE if marine is mine else KismetMathLibrary.MakeColor(0.2, 1.0, 0.2, 1.0)
             HUD.DrawRect(self, colour, px - 3, py - 3, 6.0, 6.0)
 
-    # draw_intermission and draw_frag_matrix (the co-op and deathmatch intermissions) belong to the network game,
-    # which is not ported yet.
+    def draw_intermission(self, mode: LevelRuntime, size_x: int) -> None:
+        """The co-op intermission: one row per marine, then the time and the par."""
+        stats = campaign.intermission_stats(mode)
+        x = float(size_x) * 0.12
+        HUD.DrawText(self, f"{map_title(stats.map).upper()} / FINISHED", WHITE, float(size_x / 2 - 220), 60.0,
+                     Scale=3.0)
+        if stats.frags:
+            self.draw_frag_matrix(stats, x)
+            return
+        # Python's list of (title, offset) pairs: a map keeps the order they are written in.
+        columns: dict[str, int] = {"PLAYER": 0, "KILLS": 150, "ITEMS": 290, "SECRETS": 430, "FRAGS": 590}
+        for title, offset in columns.items():
+            HUD.DrawText(self, title, KismetMathLibrary.MakeColor(0.85, 0.15, 0.08, 1.0), x + offset, 150.0, Scale=1.5)
+        offsets = list(columns.values())
+        for index, row in enumerate(stats.rows):
+            y = 195 + 38 * index
+            cells: list[str] = [
+                f"P{row.player}",
+                f"{row.kills_percent}%",
+                f"{row.items_percent}%",
+                f"{row.secrets_percent}%",
+                str(row.frags),
+            ]
+            for column, text in enumerate(cells):
+                HUD.DrawText(self, text, WHITE, x + offsets[column], float(y), Scale=2.0)
+        y = 195 + 38 * max(1, len(stats.rows)) + 40
+        time = stats.time
+        par = stats.par
+        times = f"TIME {time // 60}:{time % 60:02d}"
+        if par:  # Python's `par is not None`: no par is 0 here
+            times += f"    PAR {par // 60}:{par % 60:02d}"
+        HUD.DrawText(self, times, WHITE, x, float(y), Scale=2.0)
+        HUD.DrawText(self, "NEXT MAP SOON    ENTER: SKIP", WHITE, x, float(y + 60), Scale=1.2)
 
-    def draw_ending(self, mode: DoomHangarMode, size_x: int, size_y: int) -> None:
+    def draw_frag_matrix(self, stats: IntermissionStats, x: float) -> None:
+        """The deathmatch intermission (WI_drawDeathmatchStats): who killed whom, and each marine's total."""
+        red = KismetMathLibrary.MakeColor(0.85, 0.15, 0.08, 1.0)
+        rows = stats.rows
+        starts: list[int] = [row.player - 1 for row in rows]
+        HUD.DrawText(self, "KILLER", red, x, 135.0, Scale=1.5)
+        HUD.DrawText(self, "VICTIM", red, x + 150, 135.0, Scale=1.5)
+        for column, start in enumerate(starts):
+            HUD.DrawText(self, f"P{start + 1}", red, x + 150 + 90 * column, 165.0, Scale=1.5)
+        HUD.DrawText(self, "FRAGS", red, x + 150 + 90 * len(starts) + 30, 165.0, Scale=1.5)
+        for index, row in enumerate(rows):
+            y = 205 + 38 * index
+            HUD.DrawText(self, f"P{row.player}", WHITE, x, float(y), Scale=2.0)
+            for column, start in enumerate(starts):
+                count = row.victims[start]
+                HUD.DrawText(
+                    self,
+                    str(-count if start == row.player - 1 and count else count),
+                    WHITE,
+                    x + 150 + 90 * column,
+                    float(y),
+                    Scale=2.0,
+                )
+            HUD.DrawText(self, str(row.frags), WHITE, x + 150 + 90 * len(starts) + 30, float(y), Scale=2.0)
+        y = 205 + 38 * max(1, len(rows)) + 30
+        time = stats.time
+        HUD.DrawText(self, f"TIME {time // 60}:{time % 60:02d}", WHITE, x, float(y), Scale=2.0)
+        HUD.DrawText(self, "NEXT MAP SOON    ENTER: SKIP", WHITE, x, float(y + 60), Scale=1.2)
+
+    def draw_ending(self, mode: LevelRuntime, size_x: int, size_y: int) -> None:
         """The end of an episode in a co-op game: shown on every machine until the next episode begins."""
         episode = int(mode.marker[1])
         HUD.DrawRect(self, KismetMathLibrary.MakeColor(0.04, 0.01, 0.01, 1.0), 0.0, 0.0, float(size_x), float(size_y))

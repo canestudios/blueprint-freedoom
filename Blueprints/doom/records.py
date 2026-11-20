@@ -96,3 +96,46 @@ class SkyFace(Object):
     points: list[Vector2D]
     built: bool
     height: float
+
+
+class LightEntry(Object):
+    """One light of the lit mode (Python's dict of a light): the actor, its intensity in units and what drives it."""
+
+    actor: PointLight
+    comp: PointLightComponent
+    units: float
+    base: float
+    flicker: float
+    on: bool
+    glow: bool  # a panel light: it follows WORLD BRIGHTNESS
+    static: bool  # a panel light among the sector lights: no flicker
+    busy: bool  # a flash of the pool in use
+    ttl: float
+    life: float
+    peak: float
+    special: int  # a sector light's Doom special
+    seed: float
+    owner: Actor  # the thing it follows
+    kind: str  # projectile, DoomBarrel, DoomSprite or DoomDemon
+    spec: ProjectileLight
+    offset: float
+
+
+class LightRig(Object):
+    """Everything the lit mode spawns: the sun, the sky light, and the registry of local lights.
+
+    Python keys its lights by `id(owner)`; here by the owner itself."""
+
+    sun: DirectionalLight
+    sky: DoomSkyLight
+    exposure: PostProcessVolume  # unbound post process volume carrying the exposure bias
+    lights: dict[Actor, LightEntry]  # light that follows (or sits at) a thing
+    seen: set[Actor]
+    pool: list[LightEntry]  # short-lived flashes
+    level: MapData
+    sector_lights: list[LightEntry]
+    sweep: float
+    clock: float
+    frame: int
+    recapture: list[int]
+    serial: int  # things given a light so far (Python's id(obj) seeds a light's flicker)

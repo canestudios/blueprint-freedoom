@@ -1,7 +1,7 @@
 """Live sector boundary walls and invisible sky ceiling collision."""
 
-from doom.common import section, vec
-from doom.data import Button, Side
+from doom.common import SCALE, section, vec
+from doom.data import Button, MoverRef, ScrollMaterial, Side
 from doom.level import LevelRuntime
 from doom.records import ClearanceFace, WallFace
 from doom.world import DoomGeometry
@@ -14,6 +14,69 @@ def ceiling(mode: LevelRuntime, index: int) -> float:
     elif index in mode.ceilings:
         offset = mode.ceilings[index].offset
     return mode.data.sectors[index].ceiling + offset
+
+
+def mover_order(mode: LevelRuntime) -> list[MoverRef]:
+    """Every moving sector in an order both machines derive from the same map: doors, floors, ceilings."""
+    # Python's cache is None until the first call: `mover_order_ready` says it is there.
+    if not mode.mover_order_ready or len(mode.mover_order_cache) != len(mode.doors) + len(mode.movers) + len(
+        mode.ceilings
+    ):
+        order: list[MoverRef] = []
+        doors = list(mode.doors.keys())
+        KismetArrayLibrary.SortIntArray(doors)
+        for i in doors:
+            order.append(MoverRef("door", i))
+        floors = list(mode.movers.keys())
+        KismetArrayLibrary.SortIntArray(floors)
+        for i in floors:
+            order.append(MoverRef("floor", i))
+        ceilings = list(mode.ceilings.keys())
+        KismetArrayLibrary.SortIntArray(ceilings)
+        for i in ceilings:
+            order.append(MoverRef("ceiling", i))
+        mode.mover_order_cache = order
+        mode.mover_order_ready = True
+    return mode.mover_order_cache
+
+
+def mover_values(mode: LevelRuntime) -> list[float]:
+    """The doors' heights and the floors' and ceilings' offsets, in `mover_order`."""
+    values: list[float] = []
+    for entry in mover_order(mode):
+        if entry.kind == "door":
+            values.append(mode.doors[entry.index].height)
+        elif entry.kind == "floor":
+            values.append(mode.movers[entry.index].offset)
+        else:
+            values.append(mode.ceilings[entry.index].offset)
+    return values
+
+
+def set_mover(mode: LevelRuntime, kind: str, index: int, value: float) -> None:
+    """Move one door, floor or ceiling (a client applying the server's state)."""
+    actor: Actor = None
+    if kind == "door":
+        door = mode.doors[index]
+        if door.height == value:
+            return
+        door.height = value
+        actor = door.actor
+    elif kind == "floor":
+        mover = mode.movers[index]
+        if mover.offset == value:
+            return
+        mover.offset = value
+        actor = mover.actor
+    else:
+        ceiling = mode.ceilings[index]
+        if ceiling.offset == value:
+            return
+        ceiling.offset = value
+        actor = ceiling.actor
+    mode.geo_dirty.add(index)
+    if actor:
+        Actor.K2_SetActorLocation(actor, KismetMathLibrary.MakeVector(0.0, 0.0, value * SCALE), False, True)
 
 
 def register_button(mode: LevelRuntime, line_index: int, material: MaterialInstanceDynamic, texture: str) -> None:

@@ -39,7 +39,7 @@ class SpriteActor(Actor):
 
     key: str
     image_flipped: bool
-    kind: int
+    kind: int = replicated(0)  # which pickup it is (Python declares it on DoomSprite)
 
 
 def sprite_image(
@@ -70,9 +70,10 @@ class DoomSprite(SpriteActor):
     pickup_zone = component(BoxComponent)
     billboard = component(MaterialBillboardComponent, parent="pickup_zone")
     ticks: bool
-    pose: str
-    taken: bool
-    dropped: bool
+    # Replicated: which pickup it is, which picture it shows, and whether a player took it.
+    pose: str = rep_notify("", "on_pose")
+    taken: bool = rep_notify(False, "on_taken")
+    dropped: bool = replicated(False)
     thing_id: int
     prepared: bool
     always_tick: bool
@@ -93,8 +94,31 @@ class DoomSprite(SpriteActor):
         PrimitiveComponent.SetCollisionEnabled(self.pickup_zone, ECollisionEnabled.NoCollision)
 
     def begin_play(self) -> None:
+        if net.networked() and Actor.HasAuthority(self):
+            net.replicate(self, True)
         # Unreal starts every ticking class enabled; only moving sprites keep it.
         Actor.SetActorTickEnabled(self, self.ticks or self.always_tick)
+        self.apply_replicated()
+
+    # -- replication ---------------------------------------------------------------------------------------
+
+    def on_pose(self) -> None:
+        self.apply_replicated()
+
+    def on_taken(self) -> None:
+        Actor.SetActorHiddenInGame(self, self.taken)
+
+    def apply_replicated(self) -> None:
+        """A client's replica shows what the server says (once its level is built)."""
+        if Actor.HasAuthority(self):
+            return
+        mode = mode_now()
+        if mode is None or not mode.ready:
+            return
+        if self.pose:
+            self.show(self.pose)
+        Actor.SetActorHiddenInGame(self, self.taken)
+        Actor.SetActorTickEnabled(self, self.dropped and not self.taken)
 
     def prepare(self, mode: LevelRuntime) -> None:
         """Once the sprite has its kind: decide what, if anything, has to run each frame."""
@@ -179,6 +203,10 @@ class DoomSprite(SpriteActor):
         viewer = cast(DoomMarine, player_now())
         if mode is None or viewer is None or mode.paused():
             return
+        if not Actor.HasAuthority(self):
+            if self.dropped and not self.taken:
+                self.face_camera(viewer)
+            return
         if self.taken:
             Actor.SetActorTickEnabled(self, False)
             return
@@ -205,7 +233,7 @@ class DoomSprite(SpriteActor):
                 and abs(py - y) < 36
                 and -8 * SCALE <= height_delta
                 and height_delta <= 56 * SCALE
-                and mode.pickup(self.kind, self.dropped, marine)
+                and cast(DoomHangarMode, mode).pickup(self.kind, self.dropped, marine)
             ):
                 if (
                     net.networked()
@@ -214,7 +242,7 @@ class DoomSprite(SpriteActor):
                 ):
                     continue  # Keys, and the weapons of co-op and deathmatch, stay for the others.
                 self.taken = True
-                mode.item_taken(self)
+                cast(DoomHangarMode, mode).item_taken(self)
                 PrimitiveComponent.SetCollisionEnabled(self.pickup_zone, ECollisionEnabled.NoCollision)
                 Actor.SetActorHiddenInGame(self, True)
                 Actor.SetActorTickEnabled(self, False)
@@ -226,8 +254,8 @@ class DoomBarrel(SpriteActor):
 
     body = component(BoxComponent)
     billboard = component(MaterialBillboardComponent, parent="body")
-    pose: str
-    exploded: bool
+    pose: str = rep_notify("", "on_pose")
+    exploded: bool = rep_notify(False, "on_exploded")
     thing_id: int
     health: int
     clock: float
@@ -243,8 +271,25 @@ class DoomBarrel(SpriteActor):
         PrimitiveComponent.SetCollisionProfileName(self.body, "BlockAll")
 
     def begin_play(self) -> None:
+        if net.networked() and Actor.HasAuthority(self):
+            net.replicate(self)
         # The idle flicker changes 3 times a second; only the explosion needs every frame.
         Actor.SetActorTickInterval(self, 0.05)
+        self.apply_replicated()
+
+    def on_pose(self) -> None:
+        self.apply_replicated()
+
+    def on_exploded(self) -> None:
+        if self.exploded:
+            PrimitiveComponent.SetCollisionEnabled(self.body, ECollisionEnabled.NoCollision)
+
+    def apply_replicated(self) -> None:
+        if Actor.HasAuthority(self):
+            return
+        mode = mode_now()
+        if mode is not None and mode.ready and self.pose:
+            self.show(self.pose)
 
     def image(self, key: str, flipped: bool = False) -> None:
         if self.pose != key:
@@ -265,9 +310,9 @@ class DoomBarrel(SpriteActor):
             self.clock = 0.0
             PrimitiveComponent.SetCollisionEnabled(self.body, ECollisionEnabled.NoCollision)
             Actor.SetActorTickInterval(self, 0.0)
-            mode = mode_now()
+            mode = cast(DoomHangarMode, mode_now())
             if mode:
-                mode.sound("DSBAREXP", 0.8)
+                mode.sound("DSBAREXP", at=Actor.K2_GetActorLocation(self))
                 mode.blast(self, 128.0, source)
 
     def tick(self, delta_seconds: float) -> None:
@@ -297,6 +342,7 @@ class DoomEffect(DoomSprite):
     def post_init(self) -> None:
         super().post_init()
         self.ticks = True
+        Actor.SetReplicates(self, False)
         self.effect_name = "teleport"
         self.age = 0.0
 
@@ -318,3 +364,10 @@ class DoomEffect(DoomSprite):
             Actor.K2_DestroyActor(self)
         else:
             self.image(state_frame(EFFECT_STATES[self.effect_name].frames, self.age))
+
+
+class DoomSkyLight(Actor):
+    """The lit mode's sky light. The engine's SkyLight would do, but its sky distance threshold can only be set
+    on the component's template (Blueprints read it, they cannot write it): Python sets it to 15000."""
+
+    light = component(SkyLightComponent, SkyDistanceThreshold=15000.0)

@@ -108,15 +108,22 @@ def xy(actor: Actor) -> tuple[float, float]:
     return p.x / SCALE, -p.y / SCALE
 
 
-_cached_mode: Global[DoomHangarMode] = None
+_cached_mode: Global[LevelRuntime] = None
 _cached_player: Global[Pawn] = None
 
 
-def mode_now() -> DoomHangarMode:
-    """The Doom runtime of this machine (the game mode's simulation actor), cached while it stays alive."""
+def mode_now() -> LevelRuntime:
+    """The Doom runtime of this machine: the game mode on the server, the game state on a client.
+
+    The game mode's simulation is the `DoomHangarMode` actor (the server's only); a client has none and gets its
+    `DoomGameState`. Code that only runs where the simulation does casts the result to `DoomHangarMode`.
+    """
     if valid(_cached_mode):
         return _cached_mode
-    _cached_mode = cast(DoomHangarMode, GameplayStatics.GetActorOfClass(ActorClass=DoomHangarMode))
+    mode = cast(LevelRuntime, GameplayStatics.GetActorOfClass(ActorClass=DoomHangarMode))
+    if mode is None:
+        mode = cast(LevelRuntime, GameplayStatics.GetActorOfClass(ActorClass=DoomGameState))
+    _cached_mode = mode
     _cached_player = None
     return _cached_mode
 
@@ -166,6 +173,8 @@ def sprite_material(mode: LevelRuntime, key: str, flipped: bool = False, fuzz: b
         MaterialInstanceDynamic.SetTextureParameterValue(mat, "DoomTexture", mode.texture(key, True))
         MaterialInstanceDynamic.SetScalarParameterValue(mat, "DoomUScale", scale)
         MaterialInstanceDynamic.SetScalarParameterValue(mat, "DoomUOffset", offset)
+        if lighting.active() and not fuzz:
+            lighting.tune_sprite(mat, key)
         mode.materials[cache_key] = mat
     return mode.materials[cache_key]
 
@@ -215,8 +224,11 @@ def section(
     colors: list[LinearColor] = []
     for vertex in vertices:
         colors.append(KismetMathLibrary.MakeColor(light, light, light, 1.0))
+    normals: list[Vector] = []
+    if lighting.supported():
+        normals = lighting.surface_normals(vertices, triangles)
     ProceduralMeshComponent.CreateMeshSection_LinearColor(
-        mesh, index, vertices, triangles, [], uv, [], [], [], colors, [], collision, False
+        mesh, index, vertices, triangles, normals, uv, [], [], [], colors, [], collision, False
     )
     if material is not None:
         PrimitiveComponent.SetMaterial(mesh, index, material)
