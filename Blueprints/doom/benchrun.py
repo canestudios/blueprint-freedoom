@@ -146,6 +146,20 @@ def run_bench(mode: DoomHangarMode, name: str, count: int) -> tuple[float, float
         seconds, checksum = bench.bench_build(mode, count)
     elif name == "restart":
         seconds, checksum = bench.bench_restart(mode, count)
+    elif name == "menu_rows":
+        seconds, checksum = bench.bench_menu_rows(mode, count)
+    elif name == "console_execute":
+        seconds, checksum = bench.bench_console_execute(mode, count)
+    elif name == "console_apply":
+        seconds, checksum = bench.bench_console_apply(mode, count)
+    elif name == "current_ammo":
+        seconds, checksum = bench.bench_current_ammo(mode, count)
+    elif name == "secret_total":
+        seconds, checksum = bench.bench_secret_total(mode, count)
+    elif name == "where_am_i":
+        seconds, checksum = bench.bench_where_am_i(mode, count)
+    elif name == "snapshot":
+        seconds, checksum = bench.bench_snapshot(mode, count)
     else:
         return 0.0, 0.0, False
     return seconds, checksum, True

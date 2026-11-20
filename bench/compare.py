@@ -137,8 +137,7 @@ def frame_section(spec: dict, python: dict, sides: list[tuple[str, dict]]) -> tu
     lines += [
         "",
         f"The Python game mode's tick does work the port does not have yet: it mirrors the level into the replicated "
-        f"game state (`publish`), encodes the player state for replication (`sync`) and updates the "
-        f"invulnerability tint (`update_view`). Those took {spread(unported)} ms per frame of the Python figure "
+        f"game state (`publish`) and encodes the player state for replication (`sync`). Those took {spread(unported)} ms per frame of the Python figure "
         f"above; the Python game mode's tick without them is {spread(mode_only)} ms per frame.",
         "",
     ]

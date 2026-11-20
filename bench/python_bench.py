@@ -24,10 +24,9 @@ from pathlib import Path
 from typing import Any
 
 import ue
-from doom import animation, campaign, common, geometry, specials, visual, world
+from doom import animation, campaign, common, console, geometry, specials, visual, world
 from doom.common import mode_now, xy
 from doom.game import play
-from doom.level import LevelRuntime
 from doom.mode import DoomHangarMode
 from doom.monsters import DoomDemon
 from doom.state import DoomPlayerState
@@ -637,14 +636,87 @@ def bench_restart(mode: Any, count: int) -> tuple[float, float]:
     return elapsed, len(mode.objects) + 1000 * mode.total + 1000000 * mode.total_items
 
 
+def bench_menu_rows(mode: Any, count: int) -> tuple[float, float]:
+    """The setup screen's rows (no save slot is read), over the nine maps of an episode."""
+    mode.menu = "setup"
+    mode.selected_episode = 1
+    mode.selected_skill = 3
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        mode.selected_map = i % 9 + 1
+        rows = campaign.menu_rows(mode)
+        total += len(rows[1])
+    elapsed = clock() - started
+    mode.menu = "main"
+    mode.selected_map = 1
+    return elapsed, total
+
+
+def bench_console_execute(mode: Any, count: int) -> tuple[float, float]:
+    """A console line, read without case or spaces, that toggles the automap power (an even count leaves it off)."""
+    controller = ue.GameplayStatics.get_player_controller(0)
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += len(console.execute(mode, " IDBEHOLD A ", controller))
+    elapsed = clock() - started
+    return elapsed, total + (1000 if mode.primary().all_map else 0)
+
+
+def bench_console_apply(mode: Any, count: int) -> tuple[float, float]:
+    ps = mode.primary()
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += len(console.apply(mode, ps, "idkfa", True))
+    elapsed = clock() - started
+    return elapsed, total + ps.armor + ps.cells + 10 * len(ps.weapons) + 100 * len(ps.keys)
+
+
+def bench_current_ammo(mode: Any, count: int) -> tuple[float, float]:
+    ps = mode.primary()
+    ps.weapon = "shotgun"
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += campaign.current_ammo(mode)
+    return clock() - started, total
+
+
+def bench_secret_total(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += campaign.secret_total(mode)
+    return clock() - started, total
+
+
+def bench_where_am_i(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += len(console.where_am_i(mode))
+    return clock() - started, total
+
+
+def bench_snapshot(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        state = campaign.snapshot(mode)
+        total += len(state["objects"]) + 1000 * len(state["doors"]) + 1000000 * len(state["movers"])
+    return clock() - started, total
+
+
 PREPARE = {"scene": prepare_scene}
 
 
 # -- whole frames ----------------------------------------------------------------------------------------------
 
-# Parts of the Python game mode's tick that the Blueprint port does not have (network state, the
-# invulnerability tint): timed on their own, so that the report can show the tick with and without them.
-UNPORTED = ((DoomHangarMode, "publish"), (LevelRuntime, "update_view"), (DoomPlayerState, "sync"))
+# Parts of the Python game mode's tick that the Blueprint port does not have (the network state): timed on their
+# own, so that the report can show the tick with and without them.
+UNPORTED = ((DoomHangarMode, "publish"), (DoomPlayerState, "sync"))
 unported_seconds = [0.0]
 
 

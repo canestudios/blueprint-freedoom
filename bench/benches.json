@@ -9,7 +9,8 @@
     "Monster AI and pathfinding",
     "Calls into the engine",
     "Player state",
-    "Level setup"
+    "Level setup",
+    "Menus, console and saves"
   ],
   "benches": [
     {"name": "empty", "count": 200000, "base": "", "group": "Loops"},
@@ -82,7 +83,22 @@
     {"name": "build", "count": 2, "base": "", "group": "Level setup",
      "note": "the whole level geometry from the map (movers, portals, floors, walls, sky, collision); `clear_level` before it is not timed. Python reads the map from JSON parsed at load, the port from a baked data asset"},
     {"name": "restart", "count": 3, "base": "", "group": "Level setup",
-     "note": "destroys and spawns every thing of the map again, resets the movers and refreshes the geometry"}
+     "note": "destroys and spawns every thing of the map again, resets the movers and refreshes the geometry"},
+
+    {"name": "menu_rows", "count": 5000, "base": "empty", "group": "Menus, console and saves", "prepare": "scene",
+     "note": "the setup screen's four rows over the nine maps of an episode: f-strings and the map's title from the data set (no save slot is read)"},
+    {"name": "console_execute", "count": 2000, "base": "empty", "group": "Menus, console and saves",
+     "note": "` IDBEHOLD A ` typed into the console: the line read without case or spaces, then the cheat (the automap power toggled)"},
+    {"name": "console_apply", "count": 2000, "base": "empty", "group": "Menus, console and saves",
+     "note": "IDKFA on the player state: armor, every weapon, full ammo, the three keys"},
+    {"name": "current_ammo", "count": 50000, "base": "empty", "group": "Menus, console and saves",
+     "note": "the status bar's ammo of the weapon in hand. Python's `current_ammo(mode)` reads the weapon and its ammo through the mode, which forwards them to the player state; the port is called with `mode.primary()`, its lookup of that player state"},
+    {"name": "secret_total", "count": 2000, "base": "empty", "group": "Menus, console and saves",
+     "note": "the intermission's count of secret sectors: a scan over every sector of the map"},
+    {"name": "where_am_i", "count": 5000, "base": "empty", "group": "Menus, console and saves",
+     "note": "IDMYPOS: the marine's position and angle, three numbers formatted with no decimals (Python's format, the port's number-to-text conversion)"},
+    {"name": "snapshot", "count": 20, "base": "", "group": "Menus, console and saves",
+     "note": "the state a save holds: every object, the player, the doors, movers and ceilings. Python builds a dict and makes it fit JSON (`finite`, the generator's state included); the port fills a SaveGame object"}
   ],
   "frame": {
     "seed": 1,

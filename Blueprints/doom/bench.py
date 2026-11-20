@@ -7,7 +7,7 @@ The second half (from `prepare_scene`) works on a level loaded with a seeded gen
 drives whole frames of the game for the frame comparison.
 """
 
-from doom import animation, campaign, common, geometry, rng, specials, visual, world
+from doom import animation, campaign, common, console, geometry, rng, specials, visual, world
 from doom.animation import WALK_STATES
 from doom.data import Inventory
 from doom.mode import DoomHangarMode
@@ -639,6 +639,79 @@ def bench_restart(mode: DoomHangarMode, count: int) -> tuple[float, float]:
     elapsed = clock() - started
     mode.menu = "main"
     return elapsed, len(mode.objects) + 1000 * mode.total + 1000000 * mode.total_items
+
+
+def bench_menu_rows(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    """The setup screen's rows (no save slot is read), over the nine maps of an episode."""
+    mode.menu = "setup"
+    mode.selected_episode = 1
+    mode.selected_skill = 3
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        mode.selected_map = i % 9 + 1
+        rows = campaign.menu_rows(mode)
+        total += len(rows[1])
+    elapsed = clock() - started
+    mode.menu = "main"
+    mode.selected_map = 1
+    return elapsed, total
+
+
+def bench_console_execute(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    """A console line, read without case or spaces, that toggles the automap power (an even count leaves it off)."""
+    controller = cast(DoomController, GameplayStatics.GetPlayerController(PlayerIndex=0))
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += len(console.execute(mode, " IDBEHOLD A ", controller))
+    elapsed = clock() - started
+    return elapsed, total + (1000 if mode.primary().all_map else 0)
+
+
+def bench_console_apply(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    ps = mode.primary()
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += len(console.apply(mode, ps, "idkfa", True))
+    elapsed = clock() - started
+    return elapsed, total + ps.armor + ps.cells + 10 * len(ps.weapons) + 100 * len(ps.keys)
+
+
+def bench_current_ammo(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    ps = mode.primary()
+    ps.weapon = "shotgun"
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += campaign.current_ammo(mode.primary())
+    return clock() - started, total
+
+
+def bench_secret_total(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += campaign.secret_total(mode)
+    return clock() - started, total
+
+
+def bench_where_am_i(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += len(console.where_am_i(mode))
+    return clock() - started, total
+
+
+def bench_snapshot(mode: DoomHangarMode, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        state = campaign.snapshot(mode)
+        total += len(state.objects) + 1000 * len(state.doors) + 1000000 * len(state.movers)
+    return clock() - started, total
 
 
 # -- whole frames ----------------------------------------------------------------------------------------------

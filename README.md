@@ -9,8 +9,8 @@ in unrealpy-freedoom and brought over (below).
 
 ## Status
 
-The port is in progress. The single-player game runs: E1M1 starts in Play-In-Editor and `tests/smoke.py`
-passes. What is here today:
+The port is in progress. The single-player game is ported whole: the title menu starts it, and `tests/smoke.py`
+passes. The lit (Lumen) mode and the network game are not ported yet. What is here today:
 
 | Part | State |
 | --- | --- |
@@ -18,14 +18,16 @@ passes. What is here today:
 | Data layer: structs, tables, baked maps | done |
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
-| Benchmarks against the Python game | 46 functions and a whole-frame scene, all results equal, in the editor and in a packaged game |
+| Benchmarks against the Python game | 53 functions and a whole-frame scene, all results equal, in the editor and in a packaged game |
 | Packaging (Win64, launcher engine, no C++) | works (`bench/run_cooked.py` packages into `Saved/StagedBuilds`) |
 | Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
 | Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
 | Monsters: waking, hunting, attacks, infighting | ported, runs |
 | Doors, lifts, floors, exits, teleports, crushers | ported, runs (teleports untested) |
-| Screen: a text status line and a title screen (Enter starts) | ported, untested (the test editor has no renderer) |
-| Status bar, automap, full menus, cheat console, saves, lighting, networking | not yet |
+| Screen: status bar, weapon and muzzle flashes, screen flashes, invulnerability tint, automap (IDDT), intermission, episode end | ported, checked on screenshots against the Python game's |
+| Menus (title, new game, load, save), cheat console, saves (quick save and load, autosave at level start) | ported, runs, tested (keys pressed by hand only) |
+| The menu's lighting rows and sliders | the menu logic is ported; the lit mode they switch is not, so they never show |
+| Lighting (Lumen), networking (co-op, deathmatch, their intermissions) | not yet |
 
 ## How the Blueprints are written
 
@@ -54,6 +56,29 @@ Where Blueprints cannot follow Python, the port does the nearest thing:
 - **No file or JSON reading**: maps are baked into `MapData` assets by `tools/bake.py`.
 - **Python built-ins** written in C (`heapq`) are Blueprint functions here (`pylib`): those rows of the
   benchmark compare Blueprint against C.
+- **No file writing either**: the Python game writes a save as JSON (`<data set>/saves/slot-<n>.json`). A Blueprint
+  cannot write a file without a plugin, and the JSON plugin would keep the project from packaging without C++, so
+  a save here is an engine `SaveGame` object (`DoomSave`) that `SaveGameToSlot` keeps in
+  `Saved/SaveGames/<data set>-slot-<n>.sav`, in the engine's binary format. The slots (0 the autosave at level
+  start, 1-5 the menu's, 5 the quick save), the content (the same fields, `snapshot` in `campaign.py`) and the
+  refusal of a save made for other game data (`source_sha256`), another map or skill are the Python game's; the
+  files are not interchangeable. Python's `finite` and `tuples` (infinite floats and tuples through JSON) have
+  nothing to do here.
+- **Keys are literals**: Python makes an input key from its name at run time; a Blueprint cannot (its Make Key
+  node takes nothing), so the key maps (`common.KEYS`, `console.CHAR_KEYS`) are written out key by key.
+- **The engine's debug keys**: the Python game's own `PlayerInput` class clears the engine's F1, F5 and F9 debug
+  bindings (wireframe, shader complexity, screenshot); a Blueprint cannot subclass `PlayerInput`, so
+  `Config/DefaultInput.ini` clears them for every player input.
+- **The player's fields through the mode**: Python reads `mode.health`, `mode.weapon` and the like, which the
+  mode forwards to the player state of the player at this machine; here the HUD, the menus and the saves read
+  that player state (`mode.primary()`).
+
+## Controls
+
+WASD move, the mouse turns, left button fires, E uses, left Shift runs, 1-8 and the mouse wheel choose a weapon,
+Tab shows the automap, R restarts the level, Enter goes on after an exit. Esc opens the menu (arrows or WASD
+choose and change, Enter confirms, Esc goes back), F1 the cheat console (`HELP` lists the cheats), F5 saves to
+slot 5 and F9 loads it.
 
 ## Requirements
 
@@ -102,8 +127,24 @@ python tests/smoke.py maps           # also load and build every map of the data
 It checks what the Python game's own end-to-end test (`demo()` in `Python/doom/game.py`) checks, as far as the
 port goes: the level is built and the marine stands on its floor, the monsters run, pickups, doors, kills,
 monster attacks, barrels and their blast, the exit switch, walk-over lines and lifts, weapon aim, infighting,
-waking up, crushers and restarting; and it fires every weapon once. Each step searches the editor log for
-Blueprint script errors. The docstring lists what is adapted or left out, and why.
+waking up, the menu's lighting row and the lit mode's refusal, every console cheat, crushers and restarting. It
+also fires every weapon once, checks the menu rows, and saves a game, changes it, loads it and compares the
+level, the marine, every object, the doors and movers and the counters with what was saved. Each step searches
+the editor log for Blueprint script errors. The docstring lists what is adapted or left out, and why.
+
+The screens need a renderer, which the test editor does not have:
+
+```powershell
+python tools/ue_mcp.py start -RenderOffscreen
+python tests/screens.py              # Saved/screens: title, setup, game, status bar, automap, console, ...
+```
+
+[`docs/screens`](docs/screens) holds them (Freedoom's data, BSD-licensed). They were checked against the same
+screens of the Python game, set up the same way and shot with the same engine screenshot: the title and setup
+menus and the episode's end differ in a few dozen pixels by one level of colour, the status bar and the automap
+with IDDT's things are identical, the console and the intermission differ only where the 3D view shows through
+or the time is another second, and the weapon frame and the 3D view differ by how far each game's clock had run
+when the shot was taken (neither steps by a fixed time there).
 
 ## Benchmark
 
@@ -121,7 +162,7 @@ python bench/run_cooked.py                                        # the Blueprin
 python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
 ```
 
-- **Function by function.** `bench/benches.json` lists 46 functions, grouped by the kind of work.
+- **Function by function.** `bench/benches.json` lists 53 functions, grouped by the kind of work.
   `Blueprints/doom/bench.py` and `bench/python_bench.py` run the same loop over each one: `count` calls, best
   of three, per call, net of the baseline loop named as its `base`. The second half runs on E1M1 loaded again
   at skill 3 from a seeded generator: the Python side puts the port's generator (`Blueprints/doom/rng.py`) in
@@ -152,38 +193,45 @@ launcher's UE 5.9, without a renderer:
   precompiled `UnrealGame.exe` (`-nullrhi -UseFixedTimeStep -FPS=60`). The cook compiles Blueprints without
   debugging data. It is still the Blueprint virtual machine: UE 5 has no nativization.
 
-All 46 checksums agree on all three sides. Time per call over Python's, by kind of work:
+All 53 checksums agree on all three sides. Time per call over Python's, by the report's kind of work:
 
 | Kind of work | Blueprint editor / Python | Blueprint cooked / Python | Editor / cooked |
 | --- | ---: | ---: | ---: |
-| Loops, level queries, animation tables, sprite lookups | 13x to 113x | 1.6x to 27x | 2.7x to 13x |
-| Scans over every line, sector, mover or object of the map | 33x to 160x | 4.6x to 33x | 3.2x to 8.4x |
-| Monster AI and path search, apart from the two below | 5.4x to 32x | 1.3x to 6.6x | 3.1x to 5.6x |
-| Monster AI that is mostly a line trace: `sees`, `look` | 1.7x to 3.1x | 0.8x to 1.0x | 2.1x to 2.9x |
-| Calls that are mostly engine work: traces, sprites, materials, aim, blast | 2.3x to 13x | 1.0x to 2.7x | 2.3x to 4.9x |
-| Building mesh sections: `refresh_door`, the level's `build` | 1.1x to 1.6x | 0.8x to 0.9x | 1.4x to 1.7x |
-| Player state: `pickup`, `hurt` | 1.7x to 2.1x | 0.4x to 0.6x | 3.4x to 4.1x |
-| Level setup: `plan_movers`, `build_portals`, `restart` | 5.7x to 44x | 1.3x to 13x | 2.5x to 4.5x |
+| Loops (`empty`, `base_xy`, `base_player`) | 21x to 145x | 1.7x to 12x | 8.0x to 20x |
+| Level queries and geometry | 14x to 43x | 4.3x to 13x | 2.1x to 4.3x |
+| Animation and sprites | 6.1x to 101x | 2.9x to 28x | 2.1x to 5.7x |
+| Scans over the map's lines and things | 31x to 157x | 4.6x to 33x | 3.2x to 7.9x |
+| Monster AI and pathfinding | 1.7x to 31x | 0.8x to 6.4x | 2.1x to 5.5x |
+| Calls into the engine (traces, sprites, materials, mesh sections, aim, blast) | 1.1x to 13x | 0.8x to 2.8x | 1.3x to 4.8x |
+| Player state: `pickup`, `hurt` | 1.9x to 2.2x | 0.4x to 0.6x | 3.5x to 4.2x |
+| Level setup: `plan_movers`, `build_portals`, the level's `build`, `restart` | 1.6x to 42x | 1.0x to 13x | 1.7x to 4.5x |
+| Menus, console and saves | 3.1x to 106x | 0.7x to 22x | 2.3x to 4.8x |
 
-The cooked Blueprints run 1.4x to 13x faster than the same Blueprints in the editor, 4x for the median
+The cooked Blueprints run 1.3x to 20x faster than the same Blueprints in the editor, 3.7x for the median
 function; the gap is smallest where the time goes to the engine (mesh building, line traces) and largest on the
-bare loops (`empty` 13x, `base_player` 11x). Below 1x, the cooked Blueprint is faster than the Python game.
+bare loops (`empty` 20x, `base_player` 12x). Below 1x, the cooked Blueprint is faster than the Python game: line
+traces (`sees`), mesh sections (`refresh_door`), the player state (`pickup`, `hurt`) and a save's `snapshot`
+(0.7x: the port copies fields into structs of a SaveGame object, Python builds a dict and makes it fit JSON).
+Among the menus, the console and the saves, string work (the menu's rows, the console's line and its cheats)
+runs 21x to 36x slower than Python in the editor and 5.6x to 9.8x cooked; a scan over every sector
+(`secret_total`) 106x and 22x.
 
 Whole frames, the game's own work in milliseconds per frame (median of five runs; the runs of each side are
-within about 2% of each other):
+within about 4% of each other):
 
 | Part | Python | Blueprint editor | Blueprint cooked | Editor / Python | Cooked / Python |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Game mode `tick` | 0.122 | 1.130 | 0.189 | 9.3x | 1.5x |
-| 29 monsters' `tick` | 0.540 | 4.499 | 0.904 | 8.3x | 1.7x |
-| Other actors' `tick` (about 23 a frame) | 0.118 | 1.753 | 0.330 | 14.9x | 2.8x |
-| Marine `tick` | 0.004 | 0.024 | 0.004 | 6.6x | 1.1x |
-| **Total** | **0.784** | **7.385** | **1.430** | **9.4x** | **1.8x** |
+| Game mode `tick` | 0.119 | 1.117 | 0.189 | 9.4x | 1.6x |
+| 29 monsters' `tick` | 0.529 | 4.411 | 0.892 | 8.3x | 1.7x |
+| Other actors' `tick` (about 23 a frame) | 0.114 | 1.767 | 0.327 | 15.5x | 2.9x |
+| Marine `tick` | 0.004 | 0.024 | 0.004 | 6.3x | 1.0x |
+| **Total** | **0.768** | **7.315** | **1.415** | **9.5x** | **1.8x** |
 
-The Python game mode's tick includes 0.038 ms of work the port does not have yet (replicating the level and
-the player state, the invulnerability tint). The scene ends in the same state on all three sides in every run:
-kills, monsters' health, the generator's state, and the monsters' positions to within 0.1 map unit (the editor
-and cooked runs end with every monster at most 0.081 map units from the Python runs').
+The game mode's tick now includes the invulnerability tint (`update_view`) on both sides. The Python one also
+includes 0.029 ms of work the port does not have yet (replicating the level and the player state). The scene
+ends in the same state on all three sides in every run: kills, monsters' health, the generator's state, and the
+monsters' positions to within 0.1 map unit (the editor and cooked runs end with every monster at most 0.081 map
+units from the Python runs').
 
 The Python side is not a packaged game either: it runs in the editor's executable in `-game` mode. A few of the
 functions run once by the same runner in an uncooked `UnrealEditor-Cmd.exe -game` came out between the editor

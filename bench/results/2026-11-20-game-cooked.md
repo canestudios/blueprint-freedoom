@@ -7,7 +7,7 @@
 - Blueprint editor: the Blueprints are **uncooked and run by the Blueprint virtual machine of the editor**, in a Play-In-Editor session of a headless editor (`UnrealEditor-Cmd.exe -nullrhi`), driven by editor Python (`bench/blueprint_bench.py`). The editor compiles Blueprints with debugging data (tracepoints in the bytecode).
 - Blueprint cooked: the same Blueprints, **cooked and packaged** (`RunUAT BuildCookRun -cook -stage -pak -clientconfig=Development`, Win64), run by the packaged game (the engine's precompiled Development `UnrealGame.exe`) without a renderer, the engine stepping by a fixed 1/60 s; the cook compiles Blueprints without debugging data. A Blueprint game mode (`BenchGame`, `Blueprints/doom/benchrun.py`) drives the same benchmark functions as the editor side, frame by frame (`bench/run_cooked.py`). Still the Blueprint virtual machine: there is no nativization in UE 5.
 - Map: Freedoom E1M1; the second half of the functions run on that map loaded again at skill 3 with generator seed 1. Each time is the best of three runs of `count` calls, per call, net of the loop named as its base.
-- Command lines: Python `-nullrhi -unattended -nosplash -nopause -UseFixedTimeStep -FPS=60 -UnrealPyRun=C:\workspace\canestudios\blueprint-freedoom\bench\python_bench.py:main -UnrealPyResult=C:\workspace\canestudios\blueprint-freedoom\Saved\bench\python-run.json -abslog=C:\workspace\canestudios\blueprint-freedoom\Saved\bench\python.log -game`; Blueprint editor `-ModelContextProtocolStartServer -unattended -nosplash -nopause -nullrhi -UseFixedTimeStep -FPS=60 -abslog=C:\workspace\canestudios\blueprint-freedoom\Saved\Logs\McpEditor.log`; Blueprint cooked `/Engine/Maps/Entry?game=/Game/DoomBP/BenchGame.BenchGame_C -nullrhi -unattended -nosplash -nopause -UseFixedTimeStep -FPS=60 -abslog=C:\workspace\canestudios\blueprint-freedoom\Saved\bench\cooked.log -BenchMap=E1M1 -BenchSeed=1 -BenchJobs=empty:200000;base_xy:200000;locate_sector:20000;sector_at:50000;floor:50000;sector_floor:100000;ceiling:100000;neighbours:200;state_frame:50000;weapon_frame:50000;view_rotation:100000;sprite_view:50000;find_sprite_view:200;segments_cross:50000;portal_open:50000;search_portals:200;route:20000;noise_alert:100;targets:5000;plan_movers:3;build_portals:10;weapon_time:50000:scene;sprite_material:20000;show_sprite:5000;ray:5000;sees:5000;closest_player:20000;in_reach:20000;look:5000;think:1000;tick_asleep:2000;tick_awake:2000;cross_lines:300;use:300;squeeze:300;refresh_all:30;refresh_door:100;tick_materials:2000;specials_tick:2000;aim_direction:300;blast:300;base_player:20000;pickup:5000;hurt:5000;build:2;restart:3 -BenchFrame=1:0.016666666666666666:60:600:5`.
+- Command lines: Python `-nullrhi -unattended -nosplash -nopause -UseFixedTimeStep -FPS=60 -UnrealPyRun=C:\workspace\canestudios\blueprint-freedoom\bench\python_bench.py:main -UnrealPyResult=C:\workspace\canestudios\blueprint-freedoom\Saved\bench\python-run.json -abslog=C:\workspace\canestudios\blueprint-freedoom\Saved\bench\python.log -game`; Blueprint editor `-ModelContextProtocolStartServer -unattended -nosplash -nopause -nullrhi -UseFixedTimeStep -FPS=60 -abslog=C:\workspace\canestudios\blueprint-freedoom\Saved\Logs\McpEditor.log`; Blueprint cooked `/Engine/Maps/Entry?game=/Game/DoomBP/BenchGame.BenchGame_C -nullrhi -unattended -nosplash -nopause -UseFixedTimeStep -FPS=60 -abslog=C:\workspace\canestudios\blueprint-freedoom\Saved\bench\cooked.log -BenchMap=E1M1 -BenchSeed=1 -BenchJobs=empty:200000;base_xy:200000;locate_sector:20000;sector_at:50000;floor:50000;sector_floor:100000;ceiling:100000;neighbours:200;state_frame:50000;weapon_frame:50000;view_rotation:100000;sprite_view:50000;find_sprite_view:200;segments_cross:50000;portal_open:50000;search_portals:200;route:20000;noise_alert:100;targets:5000;plan_movers:3;build_portals:10;weapon_time:50000:scene;sprite_material:20000;show_sprite:5000;ray:5000;sees:5000;closest_player:20000;in_reach:20000;look:5000;think:1000;tick_asleep:2000;tick_awake:2000;cross_lines:300;use:300;squeeze:300;refresh_all:30;refresh_door:100;tick_materials:2000;specials_tick:2000;aim_direction:300;blast:300;base_player:20000;pickup:5000;hurt:5000;build:2;restart:3;menu_rows:5000;console_execute:2000;console_apply:2000;current_ammo:50000;secret_total:2000;where_am_i:5000;snapshot:20 -BenchFrame=1:0.016666666666666666:60:600:5`.
 
 ## Function by function
 
@@ -15,87 +15,99 @@
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `empty` | 200,000 |  | 0.029 | 2.856 | 0.215 | 99.4x | 7.5x | 13.3x | yes |
-| `base_xy` | 200,000 |  | 0.050 | 3.310 | 0.599 | 65.6x | 11.9x | 5.5x | yes |
-| `base_player` [1] | 20,000 |  | 0.248 | 4.521 | 0.395 | 18.2x | 1.6x | 11.4x | yes |
+| `empty` | 200,000 |  | 0.029 | 4.159 | 0.213 | 144.8x | 7.4x | 19.5x | yes |
+| `base_xy` | 200,000 |  | 0.051 | 4.764 | 0.599 | 93.4x | 11.7x | 8.0x | yes |
+| `base_player` [1] | 20,000 |  | 0.240 | 4.986 | 0.411 | 20.7x | 1.7x | 12.1x | yes |
 
 ### Level queries and geometry
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `locate_sector` | 20,000 | `base_xy` | 1.584 | 28.268 | 7.954 | 17.9x | 5.0x | 3.6x | yes |
-| `sector_at` | 50,000 | `base_xy` | 0.174 | 2.315 | 0.680 | 13.3x | 3.9x | 3.4x | yes |
-| `floor` | 50,000 | `base_xy` | 0.333 | 5.261 | 1.471 | 15.8x | 4.4x | 3.6x | yes |
-| `sector_floor` | 100,000 | `empty` | 0.102 | 2.346 | 0.719 | 23.1x | 7.1x | 3.3x | yes |
-| `ceiling` | 100,000 | `empty` | 0.136 | 3.343 | 0.779 | 24.6x | 5.7x | 4.3x | yes |
-| `neighbours` | 200 | `empty` | 79.321 | 3,542.5 | 1,088.9 | 44.7x | 13.7x | 3.3x | yes |
-| `segments_cross` | 50,000 | `empty` | 0.524 | 12.432 | 2.873 | 23.7x | 5.5x | 4.3x | yes |
+| `locate_sector` | 20,000 | `base_xy` | 1.632 | 28.726 | 7.977 | 17.6x | 4.9x | 3.6x | yes |
+| `sector_at` | 50,000 | `base_xy` | 0.165 | 2.708 | 0.712 | 16.4x | 4.3x | 3.8x | yes |
+| `floor` | 50,000 | `base_xy` | 0.324 | 4.475 | 1.519 | 13.8x | 4.7x | 2.9x | yes |
+| `sector_floor` | 100,000 | `empty` | 0.098 | 1.495 | 0.712 | 15.2x | 7.2x | 2.1x | yes |
+| `ceiling` | 100,000 | `empty` | 0.133 | 1.976 | 0.778 | 14.9x | 5.8x | 2.5x | yes |
+| `neighbours` | 200 | `empty` | 81.486 | 3,501.5 | 1,078.2 | 43.0x | 13.2x | 3.2x | yes |
+| `segments_cross` | 50,000 | `empty` | 0.502 | 12.217 | 2.865 | 24.4x | 5.7x | 4.3x | yes |
 
 ### Animation and sprites
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `state_frame` | 50,000 | `empty` | 0.496 | 33.778 | 5.568 | 68.1x | 11.2x | 6.1x | yes |
-| `weapon_frame` | 50,000 | `empty` | 0.188 | 21.282 | 3.752 | 113.3x | 20.0x | 5.7x | yes |
-| `view_rotation` | 100,000 | `empty` | 0.218 | 2.799 | 0.606 | 12.8x | 2.8x | 4.6x | yes |
-| `sprite_view` | 50,000 | `empty` | 0.169 | 5.595 | 1.751 | 33.0x | 10.3x | 3.2x | yes |
-| `find_sprite_view` | 200 | `empty` | 45.420 | 3,773.6 | 1,220.9 | 83.1x | 26.9x | 3.1x | yes |
-| `weapon_time` | 50,000 | `empty` | 0.264 | 17.495 | 3.024 | 66.3x | 11.5x | 5.8x | yes |
-| `sprite_material` [2] | 20,000 | `empty` | 0.134 | 4.591 | 1.714 | 34.1x | 12.7x | 2.7x | yes |
+| `state_frame` | 50,000 | `empty` | 0.490 | 32.608 | 5.701 | 66.6x | 11.6x | 5.7x | yes |
+| `weapon_frame` | 50,000 | `empty` | 0.191 | 19.236 | 3.800 | 100.6x | 19.9x | 5.1x | yes |
+| `view_rotation` | 100,000 | `empty` | 0.216 | 1.329 | 0.623 | 6.1x | 2.9x | 2.1x | yes |
+| `sprite_view` | 50,000 | `empty` | 0.164 | 4.184 | 1.754 | 25.6x | 10.7x | 2.4x | yes |
+| `find_sprite_view` | 200 | `empty` | 44.465 | 3,871.0 | 1,231.5 | 87.1x | 27.7x | 3.1x | yes |
+| `weapon_time` | 50,000 | `empty` | 0.264 | 16.040 | 3.093 | 60.7x | 11.7x | 5.2x | yes |
+| `sprite_material` [2] | 20,000 | `empty` | 0.127 | 4.684 | 1.850 | 36.9x | 14.6x | 2.5x | yes |
 
 ### Scans over the map's lines and things
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `targets` | 5,000 | `empty` | 4.326 | 692.3 | 140.7 | 160.0x | 32.5x | 4.9x | yes |
-| `cross_lines` [3] | 300 | `empty` | 45.031 | 2,940.4 | 718.5 | 65.3x | 16.0x | 4.1x | yes |
-| `use` [4] | 300 | `empty` | 102.5 | 3,953.4 | 1,226.1 | 38.6x | 12.0x | 3.2x | yes |
-| `squeeze` [5] | 300 | `empty` | 59.377 | 2,304.9 | 273.7 | 38.8x | 4.6x | 8.4x | yes |
-| `refresh_all` [6] | 30 |  | 973.6 | 31,632 | 5,709.7 | 32.5x | 5.9x | 5.5x | yes |
-| `specials_tick` [7] | 2,000 | `empty` | 7.636 | 711.9 | 106.0 | 93.2x | 13.9x | 6.7x | yes |
+| `targets` | 5,000 | `empty` | 4.243 | 665.6 | 140.5 | 156.9x | 33.1x | 4.7x | yes |
+| `cross_lines` [3] | 300 | `empty` | 45.822 | 2,939.5 | 724.8 | 64.2x | 15.8x | 4.1x | yes |
+| `use` [4] | 300 | `empty` | 104.7 | 4,008.5 | 1,261.6 | 38.3x | 12.0x | 3.2x | yes |
+| `squeeze` [5] | 300 | `empty` | 61.218 | 2,243.7 | 282.4 | 36.7x | 4.6x | 7.9x | yes |
+| `refresh_all` [6] | 30 |  | 969.7 | 30,458 | 5,896.5 | 31.4x | 6.1x | 5.2x | yes |
+| `specials_tick` [7] | 2,000 | `empty` | 7.542 | 694.5 | 105.8 | 92.1x | 14.0x | 6.6x | yes |
 
 ### Monster AI and pathfinding
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `portal_open` | 50,000 | `empty` | 0.560 | 9.539 | 2.450 | 17.0x | 4.4x | 3.9x | yes |
-| `search_portals` | 200 | `empty` | 44.773 | 1,428.4 | 296.9 | 31.9x | 6.6x | 4.8x | yes |
-| `route` | 20,000 | `empty` | 0.704 | 10.558 | 3.433 | 15.0x | 4.9x | 3.1x | yes |
-| `noise_alert` | 100 | `empty` | 208.0 | 3,944.5 | 1,200.3 | 19.0x | 5.8x | 3.3x | yes |
-| `sees` [8] | 5,000 | `empty` | 4.499 | 7.809 | 3.703 | 1.7x | 0.8x | 2.1x | yes |
-| `closest_player` [9] | 20,000 | `empty` | 2.092 | 19.120 | 3.432 | 9.1x | 1.6x | 5.6x | yes |
-| `in_reach` [10] | 20,000 | `empty` | 1.045 | 10.728 | 2.683 | 10.3x | 2.6x | 4.0x | yes |
-| `look` [11] | 5,000 | `empty` | 5.760 | 17.750 | 6.033 | 3.1x | 1.0x | 2.9x | yes |
-| `think` [12] | 1,000 | `empty` | 9.951 | 54.040 | 13.057 | 5.4x | 1.3x | 4.1x | yes |
-| `tick_asleep` [13] | 2,000 | `empty` | 8.698 | 82.194 | 16.103 | 9.4x | 1.9x | 5.1x | yes |
-| `tick_awake` [14] | 2,000 | `empty` | 16.615 | 145.5 | 30.876 | 8.8x | 1.9x | 4.7x | yes |
+| `portal_open` | 50,000 | `empty` | 0.566 | 8.727 | 2.452 | 15.4x | 4.3x | 3.6x | yes |
+| `search_portals` | 200 | `empty` | 46.342 | 1,420.6 | 296.3 | 30.7x | 6.4x | 4.8x | yes |
+| `route` | 20,000 | `empty` | 0.690 | 10.666 | 3.411 | 15.5x | 4.9x | 3.1x | yes |
+| `noise_alert` | 100 | `empty` | 212.9 | 3,839.0 | 1,216.6 | 18.0x | 5.7x | 3.2x | yes |
+| `sees` [8] | 5,000 | `empty` | 4.517 | 7.807 | 3.771 | 1.7x | 0.8x | 2.1x | yes |
+| `closest_player` [9] | 20,000 | `empty` | 2.023 | 18.937 | 3.451 | 9.4x | 1.7x | 5.5x | yes |
+| `in_reach` [10] | 20,000 | `empty` | 1.109 | 10.368 | 2.708 | 9.3x | 2.4x | 3.8x | yes |
+| `look` [11] | 5,000 | `empty` | 5.858 | 16.354 | 5.773 | 2.8x | 1.0x | 2.8x | yes |
+| `think` [12] | 1,000 | `empty` | 9.830 | 55.609 | 12.633 | 5.7x | 1.3x | 4.4x | yes |
+| `tick_asleep` [13] | 2,000 | `empty` | 8.455 | 82.344 | 16.748 | 9.7x | 2.0x | 4.9x | yes |
+| `tick_awake` [14] | 2,000 | `empty` | 16.247 | 145.2 | 31.554 | 8.9x | 1.9x | 4.6x | yes |
 
 ### Calls into the engine
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `show_sprite` [15] | 5,000 | `empty` | 2.311 | 10.503 | 3.675 | 4.5x | 1.6x | 2.9x | yes |
-| `ray` [16] | 5,000 | `empty` | 3.812 | 8.932 | 3.927 | 2.3x | 1.0x | 2.3x | yes |
-| `refresh_door` [17] | 100 |  | 3,696.1 | 4,054.3 | 2,928.4 | 1.1x | 0.8x | 1.4x | yes |
-| `tick_materials` [18] | 2,000 | `empty` | 9.161 | 65.418 | 17.457 | 7.1x | 1.9x | 3.7x | yes |
-| `aim_direction` [19] | 300 | `empty` | 89.701 | 516.0 | 106.8 | 5.8x | 1.2x | 4.8x | yes |
-| `blast` [20] | 300 | `empty` | 111.3 | 1,477.2 | 301.5 | 13.3x | 2.7x | 4.9x | yes |
+| `show_sprite` [15] | 5,000 | `empty` | 2.269 | 10.001 | 3.743 | 4.4x | 1.6x | 2.7x | yes |
+| `ray` [16] | 5,000 | `empty` | 3.596 | 8.897 | 4.049 | 2.5x | 1.1x | 2.2x | yes |
+| `refresh_door` [17] | 100 |  | 3,601.1 | 4,112.6 | 3,055.5 | 1.1x | 0.8x | 1.3x | yes |
+| `tick_materials` [18] | 2,000 | `empty` | 8.138 | 63.381 | 17.291 | 7.8x | 2.1x | 3.7x | yes |
+| `aim_direction` [19] | 300 | `empty` | 88.688 | 500.7 | 108.6 | 5.6x | 1.2x | 4.6x | yes |
+| `blast` [20] | 300 | `empty` | 110.3 | 1,460.6 | 305.4 | 13.2x | 2.8x | 4.8x | yes |
 
 ### Player state
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `pickup` [21] | 5,000 | `base_player` | 13.467 | 28.320 | 8.303 | 2.1x | 0.6x | 3.4x | yes |
-| `hurt` [22] | 5,000 | `base_player` | 9.812 | 17.121 | 4.205 | 1.7x | 0.4x | 4.1x | yes |
+| `pickup` [21] | 5,000 | `base_player` | 13.445 | 28.992 | 8.364 | 2.2x | 0.6x | 3.5x | yes |
+| `hurt` [22] | 5,000 | `base_player` | 9.593 | 17.778 | 4.268 | 1.9x | 0.4x | 4.2x | yes |
 
 ### Level setup
 
 | Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `plan_movers` | 3 |  | 16,737 | 737,659 | 221,542 | 44.1x | 13.2x | 3.3x | yes |
-| `build_portals` | 10 |  | 407.8 | 7,925.1 | 3,203.9 | 19.4x | 7.9x | 2.5x | yes |
-| `build` [23] | 2 |  | 1,986,424 | 3,194,569 | 1,854,461 | 1.6x | 0.9x | 1.7x | yes |
-| `restart` [24] | 3 |  | 22,546 | 128,344 | 28,680 | 5.7x | 1.3x | 4.5x | yes |
+| `plan_movers` | 3 |  | 17,370 | 730,277 | 225,691 | 42.0x | 13.0x | 3.2x | yes |
+| `build_portals` | 10 |  | 381.2 | 8,048.1 | 3,174.8 | 21.1x | 8.3x | 2.5x | yes |
+| `build` [23] | 2 |  | 1,937,025 | 3,145,566 | 1,849,206 | 1.6x | 1.0x | 1.7x | yes |
+| `restart` [24] | 3 |  | 21,062 | 127,754 | 28,563 | 6.1x | 1.4x | 4.5x | yes |
+
+### Menus, console and saves
+
+| Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python | Editor / cooked | Same result |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `menu_rows` [25] | 5,000 | `empty` | 0.537 | 12.383 | 5.249 | 23.0x | 9.8x | 2.4x | yes |
+| `console_execute` [26] | 2,000 | `empty` | 0.943 | 19.698 | 5.234 | 20.9x | 5.6x | 3.8x | yes |
+| `console_apply` [27] | 2,000 | `empty` | 1.063 | 38.134 | 10.195 | 35.9x | 9.6x | 3.7x | yes |
+| `current_ammo` [28] | 50,000 | `empty` | 0.444 | 4.694 | 1.538 | 10.6x | 3.5x | 3.1x | yes |
+| `secret_total` [29] | 2,000 | `empty` | 6.505 | 686.2 | 142.0 | 105.5x | 21.8x | 4.8x | yes |
+| `where_am_i` [30] | 5,000 | `empty` | 1.427 | 6.893 | 3.028 | 4.8x | 2.1x | 2.3x | yes |
+| `snapshot` [31] | 20 |  | 1,705.2 | 5,262.4 | 1,237.1 | 3.1x | 0.7x | 4.3x | yes |
 
 Notes:
 
@@ -123,6 +135,13 @@ Notes:
 22. `hurt`: 1 to 16 damage against armor; it plays a sound.
 23. `build`: the whole level geometry from the map (movers, portals, floors, walls, sky, collision); `clear_level` before it is not timed. Python reads the map from JSON parsed at load, the port from a baked data asset.
 24. `restart`: destroys and spawns every thing of the map again, resets the movers and refreshes the geometry.
+25. `menu_rows`: the setup screen's four rows over the nine maps of an episode: f-strings and the map's title from the data set (no save slot is read).
+26. `console_execute`: ` IDBEHOLD A ` typed into the console: the line read without case or spaces, then the cheat (the automap power toggled).
+27. `console_apply`: IDKFA on the player state: armor, every weapon, full ammo, the three keys.
+28. `current_ammo`: the status bar's ammo of the weapon in hand. Python's `current_ammo(mode)` reads the weapon and its ammo through the mode, which forwards them to the player state; the port is called with `mode.primary()`, its lookup of that player state.
+29. `secret_total`: the intermission's count of secret sectors: a scan over every sector of the map.
+30. `where_am_i`: IDMYPOS: the marine's position and angle, three numbers formatted with no decimals (Python's format, the port's number-to-text conversion).
+31. `snapshot`: the state a save holds: every object, the player, the doors, movers and ceilings. Python builds a dict and makes it fit JSON (`finite`, the generator's state included); the port fills a SaveGame object.
 
 ## Whole frames
 
@@ -134,13 +153,13 @@ Milliseconds per frame, the median of the runs' means (lowest to highest run in 
 
 | Part | Python (ms) | Blueprint editor (ms) | Blueprint cooked (ms) | Editor / Python | Cooked / Python | Editor / cooked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| game mode tick | 0.122 (0.119 to 0.124) | 1.130 (1.118 to 1.135) | 0.189 (0.186 to 0.190) | 9.3x | 1.5x | 6.0x |
-| monster ticks | 0.540 (0.537 to 0.541) | 4.499 (4.449 to 4.534) | 0.904 (0.890 to 0.909) | 8.3x | 1.7x | 5.0x |
-| other actors' ticks | 0.118 (0.116 to 0.120) | 1.753 (1.719 to 1.759) | 0.330 (0.328 to 0.334) | 14.9x | 2.8x | 5.3x |
-| marine tick | 0.004 (0.003 to 0.004) | 0.024 (0.023 to 0.024) | 0.004 (0.004 to 0.004) | 6.6x | 1.1x | 6.2x |
-| **total** | 0.784 (0.778 to 0.786) | 7.385 (7.309 to 7.448) | 1.430 (1.407 to 1.434) | 9.4x | 1.8x | 5.2x |
+| game mode tick | 0.119 (0.116 to 0.123) | 1.117 (1.113 to 1.121) | 0.189 (0.189 to 0.190) | 9.4x | 1.6x | 5.9x |
+| monster ticks | 0.529 (0.521 to 0.545) | 4.411 (4.405 to 4.466) | 0.892 (0.885 to 0.901) | 8.3x | 1.7x | 4.9x |
+| other actors' ticks | 0.114 (0.113 to 0.117) | 1.767 (1.745 to 1.776) | 0.327 (0.326 to 0.330) | 15.5x | 2.9x | 5.4x |
+| marine tick | 0.004 (0.004 to 0.004) | 0.024 (0.023 to 0.024) | 0.004 (0.004 to 0.004) | 6.3x | 1.0x | 6.4x |
+| **total** | 0.768 (0.756 to 0.787) | 7.315 (7.293 to 7.378) | 1.415 (1.404 to 1.423) | 9.5x | 1.8x | 5.2x |
 
-The Python game mode's tick does work the port does not have yet: it mirrors the level into the replicated game state (`publish`), encodes the player state for replication (`sync`) and updates the invulnerability tint (`update_view`). Those took 0.038 (0.037 to 0.040) ms per frame of the Python figure above; the Python game mode's tick without them is 0.084 (0.081 to 0.086) ms per frame.
+The Python game mode's tick does work the port does not have yet: it mirrors the level into the replicated game state (`publish`) and encodes the player state for replication (`sync`). Those took 0.029 (0.028 to 0.029) ms per frame of the Python figure above; the Python game mode's tick without them is 0.091 (0.088 to 0.094) ms per frame.
 
 Other actors ticked per frame on average: Python 23.333 (23.333 to 23.333), Blueprint editor 23.333 (23.333 to 23.333), Blueprint cooked 23.333 (23.333 to 23.333).
 
