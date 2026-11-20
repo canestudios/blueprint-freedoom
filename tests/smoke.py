@@ -148,6 +148,10 @@ if les.is_in_play_in_editor():
         await asyncio.sleep(0.05)
         if not les.is_in_play_in_editor():
             break
+# The single-player game: one player, no network (tests/net.py changes these play settings, which the editor keeps).
+settings = unreal.get_default_object(unreal.LevelEditorPlaySettings)
+settings.set_editor_property("play_net_mode", unreal.PlayNetMode.PIE_STANDALONE)
+settings.set_editor_property("play_number_of_clients", 1)
 les.editor_request_begin_play()
 for _ in range(600):
     await asyncio.sleep(0.05)
