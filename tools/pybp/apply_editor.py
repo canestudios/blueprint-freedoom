@@ -116,6 +116,8 @@ async def ensure_members():
                     continue
             elif BEL.pin_type_to_text(BEL.get_member_variable_type(bp, var["name"])) != var["type"]:
                 BEL.change_member_variable_type(bp, var["name"], pin)
+            # A Python attribute can be set from outside, as the tests do through editor Python.
+            BEL.set_blueprint_variable_instance_editable(bp, var["name"], True)
             if var.get("rep") is not None and BEL.get_blueprint_variable_replication(bp, var["name"]) != replication[
                 var["rep"]
             ]:

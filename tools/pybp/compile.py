@@ -8,6 +8,7 @@ are lifted out, in evaluation order, into statements before the one that uses th
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import math
 from typing import Any
@@ -113,6 +114,54 @@ def replace_breaks(stmts: list[ast.stmt], flag: str) -> list[ast.stmt]:
         else:
             out.append(s)
     return out
+
+
+def returns_in(stmts: list[ast.stmt]) -> bool:
+    """Whether a `return` may run in these statements (nested loops and branches included)."""
+    for s in stmts:
+        for node in ast.walk(s):
+            if isinstance(node, ast.Return):
+                return True
+    return False
+
+
+def lift_returns(stmts: list[ast.stmt], flag: str, depth: int = 0) -> list[ast.stmt]:
+    """A function without outputs, with its returns from inside loops turned into "set the flag and break",
+    and a check of the flag after each loop that held one.
+
+    The Graph DSL gives such a function no result node: its `(return)` only ends the statement chain, which
+    inside a loop body goes on with the next turn.
+    """
+    out: list[ast.stmt] = []
+    for s in stmts:
+        if isinstance(s, ast.Return) and depth > 0:
+            mark = ast.Assign([ast.Name(flag, ast.Store())], ast.Constant(True))
+            out += [ast.copy_location(mark, s), ast.copy_location(ast.Break(), s)]
+            ast.fix_missing_locations(out[-2])
+            return out  # what follows a return never runs
+        if isinstance(s, ast.If):
+            new = ast.If(s.test, lift_returns(s.body, flag, depth), lift_returns(s.orelse, flag, depth))
+            out.append(ast.copy_location(new, s))
+        elif isinstance(s, (ast.For, ast.While)) and returns_in(s.body):
+            new_loop = copy.copy(s)
+            new_loop.body = lift_returns(s.body, flag, depth + 1)
+            out.append(new_loop)
+            leave: ast.stmt = ast.Return() if depth == 0 else ast.Break()
+            check = ast.If(ast.Name(flag, ast.Load()), [ast.copy_location(leave, s)], [])
+            out.append(ast.fix_missing_locations(ast.copy_location(check, s)))
+        else:
+            out.append(s)
+    return out
+
+
+def loop_returns(stmts: list[ast.stmt]) -> bool:
+    """Whether a `return` sits inside a loop of these statements."""
+    for s in stmts:
+        if isinstance(s, (ast.For, ast.While)) and returns_in(s.body):
+            return True
+        if isinstance(s, ast.If) and (loop_returns(s.body) or loop_returns(s.orelse)):
+            return True
+    return False
 
 
 class Fn:
@@ -239,7 +288,13 @@ class Fn:
         for name in sorted(self.shadow):
             self.locals[name + "_v"] = self.params[name]
             body.append(self.wr(name + "_v", name))
-        body += self.block(self.fn.node.body)
+        stmts = self.fn.node.body
+        if not self.fn.returns and loop_returns(stmts):
+            flag = "returned"
+            start = ast.fix_missing_locations(ast.copy_location(
+                ast.Assign([ast.Name(flag, ast.Store())], ast.Constant(False)), stmts[0]))
+            stmts = [start, *lift_returns(stmts, flag)]
+        body += self.block(stmts)
         return "\n".join([self.signature(), *("  " + line for chunk in body for line in chunk.split("\n"))]) + ")"
 
     def signature(self, with_locals: bool = True) -> str:

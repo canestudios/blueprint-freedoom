@@ -88,6 +88,11 @@ Engine functions are looked up in the editor the first time (the DSL's `Schema`)
 - A `while` whose condition runs calls keeps the condition in a flag computed before the loop and at the end
   of each turn. `break` in a `while` clears a flag (the While Loop macro has no break).
 - `continue` is removed by moving what it skips into the other branch.
+- In a function without outputs, a `return` inside a loop sets a flag and breaks; the flag is checked after
+  each loop. The Graph DSL gives such a function no result node, so its `(return)` only ends the statement
+  chain, which inside a loop body goes on with the next turn.
+- Every class variable is instance editable, so that editor Python (the tests) can set it as Python sets an
+  attribute.
 - An iterable that is not a plain variable is copied into a local first (a pure node feeding a loop would be
   evaluated on every turn).
 - `int / int` is real division, `%` follows Python's sign rule, `==` on strings is exact.
