@@ -1,20 +1,23 @@
 """End-to-end smoke test of the Blueprint game, in a Play-In-Editor session of the running editor.
 
-    python tests/smoke.py
+    python tests/smoke.py [step ...]     (`maps` loads every map of the data set: only when named)
 
 Starts E1M1 through the project's game mode and checks what the Python game's own end-to-end test (`demo()`
 in unrealpy-freedoom, Python/doom/game.py) checks, as far as the port goes: the level is built and the marine
 stands on its floor, the monsters run, pickups, doors, kills, monster attacks, barrels and their blast, the
-exit switch, walk-over lines and lifts, weapon aim, infighting, waking up, and `restart()`. Each step is a
-script of editor Python that calls the Blueprint functions with `call_method`; the log is searched for script
-errors after each one. Exits 1 and prints what failed when anything does.
+exit switch, walk-over lines and lifts, weapon aim, infighting, waking up, crushers (their maps must be baked)
+and `restart()`; and it fires every weapon once. Each step is a script of editor Python that calls the Blueprint
+functions with `call_method`; the log is searched for script errors after each one. Exits 1 and prints what
+failed when anything does.
 
-Left out, because the Blueprint game does not have it yet: the music check (`music.ready` needs an audio
-device; the test checks that the track was found instead), the status bar texture, the lit mode and its
+Adapted: `demo()` expects Doom's E1M1 (88 sectors, 486 lines, a 20-health zombie first, Doom's weapon sprite
+centres); with Freedoom the counts and centres are Freedoom's and the first monster is hurt by its health.
+`decides_to_fire` takes no forced `roll` here, so the roll-dependent cases are replaced by ones whose outcome
+does not depend on the roll. The monsters are woken by hand to hunt for a while: few of E1M1's hear the start.
+
+Left out, because the Blueprint game does not have it yet: the status bar texture, the lit mode and its
 sliders (`lighting.supported()` is always false here: only that refusal is checked), and the cheat console
-(`console.execute`). `decides_to_fire` takes no forced `roll` here, so the roll-dependent cases are replaced by
-ones whose outcome does not depend on the roll. The crusher check of `demo()` (`check_crushers`, E2M2) is not
-ported.
+(`console.execute`).
 """
 
 from __future__ import annotations
@@ -108,6 +111,10 @@ def add_objects(*actors):
     put(mode, "objects", objects)
 
 
+def alive(actor):
+    return unreal.SystemLibrary.is_valid(actor)
+
+
 def freeze(demon):
     demon.get_editor_property("character_movement").set_movement_mode(unreal.MovementMode.MOVE_NONE)
 
@@ -197,6 +204,7 @@ items = [o for o in objects if o is not None and o.get_class().get_name() == "Do
 check("barrels and items are spawned", barrels and items, (len(barrels), len(items)))
 music = get(mode, "music")
 check("the music track was found", get(music, "error") == 0 and get(music, "current"), get(music, "current"))
+check("the music plays", call(music, "ready"), get(music, "current"))
 check("sounds load", unreal.load_object(None, content + "/sounds/DSITEMUP.DSITEMUP") is not None)
 check("the title screen is shown", get(mode, "menu") == "main" and not get(mode, "started"))
 check("the lit mode is refused (not ported)", not libcall("lighting", "supported")
@@ -437,6 +445,41 @@ for weapon, expected_x in centres.items():
     check(weapon + " weapon aim offset", abs(actual - expected) < 0.001, (actual, expected))
 '''
 
+STEPS["weapons"] = '''
+# Not in `demo()`: every weapon fires once, from the start, at whatever is in front.
+call(mode, "position")
+await frames(2)
+marine = unreal.GameplayStatics.get_player_pawn(world, 0)
+for kind in (2002, 2003, 2004, 2005, 2006):
+    call(mode, "pickup", kind, False, marine)
+check("weapon pickups give the weapons", call(ps, "ammo", "cells") > 0 and get(ps, "weapon") == "bfg",
+      get(ps, "weapon"))
+projectile_class = load("DoomProjectile")
+for weapon in ("fist", "chainsaw", "pistol", "shotgun", "chaingun", "rocket", "plasma", "bfg"):
+    for ammo in ("bullets", "shells", "rockets", "cells"):
+        call(ps, "set_ammo", ammo, 100)
+    put(ps, "weapon", weapon)
+    put(ps, "cooldown", 0.0)
+    put(ps, "weapon_action", "")
+    controller.set_control_rotation(unreal.Rotator(0.0, 0.0, get(controller, "yaw")))
+    before = set(unreal.GameplayStatics.get_all_actors_of_class(world, projectile_class))
+    call(mode, "fire", ps)
+    spent = None
+    shot = False
+    for _ in range(90):
+        await frames(1)
+        info = table("rules_WEAPONS")[weapon]
+        if get(info, "ammo"):
+            spent = call(ps, "ammo", get(info, "ammo")) < 100
+        if get(info, "projectile"):
+            shot = shot or any(a not in before
+                               for a in unreal.GameplayStatics.get_all_actors_of_class(world, projectile_class))
+    check(weapon + " fires", get(ps, "fired_weapon") == weapon and spent is not False, (get(ps, "fired_weapon"), spent))
+    if get(table("rules_WEAPONS")[weapon], "projectile"):
+        check(weapon + " launches a projectile", shot)
+await frames(120)
+'''
+
 STEPS["blast"] = '''
 # Isolate a barrel chain and verify radius damage plus map-only sight blocking.
 far_away = vec(10000, 10000, 1000)
@@ -656,6 +699,119 @@ if check("test monsters placed out of sight", sleeper and ambusher and behind_do
     check("monsters sleep without noise", not call(sleeper, "look", mode, marine))
 '''
 
+STEPS["crushers"] = '''
+# `check_crushers` of the Python test: a crusher that slows to 1/8 speed when it meets something and a fast one
+# that does not. The marine takes 10 per hurting tic, corpses become gibs, dropped items vanish. Doom's E2M2 has
+# both (73 and 77); Freedoom has neither there, so its silent crusher of E2M5 (141) and fast one of E2M3 (77).
+def sector_spots(sector, count):
+    """Points well inside a sector, at least 40 map units apart."""
+    level = get(mode, "data")
+    lines, sides, vertices = get(level, "lines"), get(level, "sides"), get(level, "vertices")
+    xs, ys = [], []
+    for line in lines:
+        for side in (get(line, "right"), get(line, "left")):
+            if side != 65535 and get(sides[side], "sector") == sector:
+                for vertex in (get(line, "a"), get(line, "b")):
+                    xs.append(vertices[vertex].x)
+                    ys.append(vertices[vertex].y)
+    found = []
+    for x in range(int(min(xs)) + 20, int(max(xs)) - 19, 8):
+        for y in range(int(min(ys)) + 20, int(max(ys)) - 19, 8):
+            around = ((x, y), (x + 20, y), (x - 20, y), (x, y + 20), (x, y - 20))
+            if all(call(mode, "sector_at", float(px), float(py)) == sector for px, py in around) and all(
+                math.hypot(x - sx, y - sy) >= 40 for sx, sy in found
+            ):
+                found.append((float(x), float(y)))
+                if len(found) == count:
+                    return found
+    return found
+
+
+def thing(spot, prefix, kind, health):
+    demon = spawn("DoomDemon", spot[0], spot[1], call(mode, "floor", *spot) + 29)
+    put(demon, "prefix", prefix)
+    put(demon, "type_id", kind)
+    put(demon, "health", health)
+    freeze(demon)
+    add_objects(demon)
+    return demon
+
+
+cases = [("E2M2", 73, True), ("E2M2", 77, False)]
+if table("dataset_CONTENT") != "/Game/DoomLocal":
+    cases = [("E2M5", 141, True), ("E2M3", 77, False)]
+for marker, special, slows in cases:
+    ps = call(mode, "primary")
+    libcall("campaign", "load_level", mode, marker, 3, libcall("campaign", "inventory", ps))
+    put(mode, "testing", True)
+    await frames(20)
+    if not check(f"{marker} loads", get(mode, "marker") == marker and get(mode, "ready"), get(mode, "marker")):
+        break
+    marine = unreal.GameplayStatics.get_player_pawn(world, 0)
+    ps = call(mode, "primary")
+    level = get(mode, "data")
+    lines = get(level, "lines")
+    ceilings = get(mode, "ceilings")
+    # Four spots under the first line of this crusher: `demo()` finds them in one sector, which Doom's E2M2 has
+    # room for; Freedoom's crusher corridors are narrower, so the spots may lie in several sectors of the line.
+    index, sector, spots = -1, -1, []
+    for i, line in enumerate(lines):
+        if get(line, "special") != special:
+            continue
+        index, spots = i, []
+        for s in libcall("specials", "targets", mode, line):
+            if s in ceilings and len(spots) < 4:
+                sector = s if not spots else sector
+                spots += sector_spots(s, 4 - len(spots))
+        break
+    if not check(f"{marker}: room for the test in a sector of crusher {special}", len(spots) == 4, spots):
+        break
+    put(ps, "armor", 0)
+    put(ps, "health", 100)
+    put(ps, "god_mode", False)
+    call(ps, "set_power", 0, 0.0)
+    call(mode, "warp", marine, spots[0][0], spots[0][1], 0.0)
+    get(marine, "character_movement").set_movement_mode(unreal.MovementMode.MOVE_NONE)
+    corpse = thing(spots[1], "POSS", 3004, 20)
+    victim = thing(spots[2], "TROO", 3001, 60)
+    call(corpse, "hurt", 1000, None)
+    drop = spawn("DoomSprite", spots[3][0], spots[3][1], call(mode, "floor", *spots[3]))
+    put(drop, "kind", 2007)
+    put(drop, "dropped", True)
+    call(drop, "image", table("common_ITEMS")[2007], False)
+    add_objects(drop)
+    await frames(45)
+    check(f"{marker}: a corpse and a drop under crusher {special}",
+          get(corpse, "dead") and not get(corpse, "gibbed") and alive(drop))
+    ceiling = ceilings[sector]
+    check(f"{marker}: crusher {special} starts", libcall("specials", "activate", mode, index, "walk", None))
+    base_speed = get(ceiling, "speed")
+    health = 100
+    damage_ok = speed_ok = True
+    for _ in range(2400):
+        await frames(1)
+        if get(ps, "dead") and get(victim, "dead") and get(corpse, "gibbed") and not alive(drop):
+            break
+        now_health = get(ps, "health")
+        damage_ok = damage_ok and (100 - now_health) % 10 == 0 and now_health <= health
+        health = now_health
+        if health < 100:
+            speed_ok = speed_ok and get(ceiling, "speed") == (base_speed / 8 if slows else base_speed)
+    check(f"{marker}: crush damage is 10 a hit", damage_ok, health)
+    check(f"{marker}: crusher {special} speed", speed_ok, get(ceiling, "speed"))
+    check(f"{marker}: crusher {special} kills the marine", get(ps, "dead"))
+    check(f"{marker}: crusher {special} kills a monster", get(victim, "dead"))
+    check(f"{marker}: a corpse is crushed into gibs", get(corpse, "gibbed") and get(corpse, "pose") == "POL5A",
+          get(corpse, "pose"))
+    check(f"{marker}: a dropped item is crushed", not alive(drop))
+    get(marine, "character_movement").set_movement_mode(unreal.MovementMode.MOVE_WALKING)
+ps = call(mode, "primary")
+put(ps, "dead", False)
+put(ps, "health", 100)
+libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps))
+check("E1M1 loads again", get(mode, "marker") == "E1M1" and get(mode, "ready"))
+'''
+
 STEPS["restart"] = '''
 call(mode, "restart")
 put(mode, "testing", True)
@@ -667,6 +823,18 @@ check("restart spawns the monsters again", len(get(mode, "enemies")) == get(mode
       (len(get(mode, "enemies")), get(mode, "total")))
 check("restart places the marine", get(mode, "positioned"))
 '''
+
+# Only when asked for (`python tests/smoke.py maps`): it takes minutes.
+STEPS["maps"] = '''
+for marker in get(mode, "maps"):
+    ps = call(mode, "primary")
+    libcall("campaign", "load_level", mode, marker, 3, libcall("campaign", "inventory", ps))
+    await frames(10)
+    check(marker + " loads, builds and places the marine",
+          get(mode, "marker") == marker and get(mode, "ready") and get(mode, "positioned")
+          and len(get(mode, "geometry")) > 3, (get(mode, "marker"), get(mode, "total")))
+'''
+OPTIONAL = {"maps"}
 
 STEPS["stop"] = '''
 if les.is_in_play_in_editor():
@@ -694,7 +862,8 @@ def script_errors(start: int) -> list[str]:
 
 def main(argv: list[str]) -> int:
     client = Client(timeout=1800)
-    names = [n for n in STEPS if not argv or n in argv or n in ("start", "stop")]
+    # Every step needs a session that has left the title screen.
+    names = [n for n in STEPS if n in argv or (not argv and n not in OPTIONAL) or n in ("start", "play", "stop")]
     failures: list[str] = []
     for name in names:
         start = log_size()
