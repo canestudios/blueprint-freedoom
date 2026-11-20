@@ -5,19 +5,20 @@
 Starts E1M1 through the project's game mode and checks what the Python game's own end-to-end test (`demo()`
 in unrealpy-freedoom, Python/doom/game.py) checks, as far as the port goes: the level is built and the marine
 stands on its floor, the monsters run, pickups, doors, kills, monster attacks, barrels and their blast, the
-exit switch, walk-over lines and lifts, weapon aim, infighting, waking up, crushers (their maps must be baked)
-and `restart()`; and it fires every weapon once. Each step is a script of editor Python that calls the Blueprint
-functions with `call_method`; the log is searched for script errors after each one. Exits 1 and prints what
-failed when anything does.
+exit switch, walk-over lines and lifts, weapon aim, infighting, waking up, the menu's lighting row and the lit
+mode's refusal, the console cheats, crushers (their maps must be baked) and `restart()`. It also fires every
+weapon once, checks the menu rows, and saves, changes and loads a game. Each step is a script of editor Python
+that calls the Blueprint functions with `call_method`; the log is searched for script errors after each one.
+Exits 1 and prints what failed when anything does.
 
 Adapted: `demo()` expects Doom's E1M1 (88 sectors, 486 lines, a 20-health zombie first, Doom's weapon sprite
 centres); with Freedoom the counts and centres are Freedoom's and the first monster is hurt by its health.
 `decides_to_fire` takes no forced `roll` here, so the roll-dependent cases are replaced by ones whose outcome
 does not depend on the roll. The monsters are woken by hand to hunt for a while: few of E1M1's hear the start.
 
-Left out, because the Blueprint game does not have it yet: the status bar texture, the lit mode and its
-sliders (`lighting.supported()` is always false here: only that refusal is checked), and the cheat console
-(`console.execute`).
+Left out: drawing (the test editor has no renderer; the README says how the screens were checked), the lit
+mode's sliders (`lighting.supported()` is always false here: only the refusal is checked) and keys
+(the menus and the console are called directly, nothing presses a key).
 """
 
 from __future__ import annotations
@@ -209,6 +210,7 @@ check("sounds load", unreal.load_object(None, content + "/sounds/DSITEMUP.DSITEM
 check("the title screen is shown", get(mode, "menu") == "main" and not get(mode, "started"))
 check("the lit mode is refused (not ported)", not libcall("lighting", "supported")
       and not libcall("lighting", "active"))
+check("the status bar's texture loads", call(mode, "texture", "STBAR", True) is not None)
 data["total"] = total
 '''
 
@@ -697,6 +699,256 @@ if check("test monsters placed out of sight", sleeper and ambusher and behind_do
     check("the noise passes once the door is open", call(behind_door, "look", mode, marine))
     put(mode, "sound_targets", {})
     check("monsters sleep without noise", not call(sleeper, "look", mode, marine))
+'''
+
+STEPS["menus"] = '''
+# The menu rows and the lit mode's refusal (`demo()` checks the LIGHTING row and the refusal; the rest is the
+# port's own: the setup screen, the slots, the menu graphics, the ammo and secret counts the screens show).
+put(mode, "menu", "main")
+rows = list(libcall("campaign", "menu_rows", mode))
+check("the main menu's rows", rows == ["NEW GAME / SELECT MAP", "LOAD GAME", "SAVE GAME", "RESUME", "QUIT"], rows)
+check("a LIGHTING row only where the lit mode is supported",
+      any(r.startswith("LIGHTING") for r in rows) == libcall("lighting", "supported"))
+check("the lit mode is refused", not libcall("lighting", "active")
+      and not libcall("lighting", "set_enabled", mode, True))
+check("toggling leaves it unlit", not libcall("lighting", "active") and not libcall("lighting", "toggle", mode))
+check("slider rows only in the lit mode",
+      (len(list(libcall("lighting", "slider_rows"))) == 4) == libcall("lighting", "active"))
+put(mode, "menu", "setup")
+put(mode, "selected_episode", 1)
+put(mode, "selected_map", 3)
+put(mode, "selected_skill", 4)
+rows = list(libcall("campaign", "menu_rows", mode))
+heading = libcall("rules", "map_heading", "E1M3")
+check("the setup screen's rows", rows == ["EPISODE: 1", "MAP: " + heading, "DIFFICULTY: 4", "START GAME"], rows)
+sprites = get(get(mode, "data"), "sprites")
+expected = {row: lump for row, lump in ((0, "M_EPI1"), (2, "M_ULTRA")) if lump in sprites}
+graphics = dict(libcall("campaign", "setup_graphics", mode))
+check("the setup screen's menu graphics", graphics == expected, (graphics, expected))
+put(mode, "menu", "load")
+rows = list(libcall("campaign", "menu_rows", mode))
+check("six save slots", len(rows) == 6 and all(r.startswith(f"{i}: ") for i, r in enumerate(rows)), rows)
+libcall("campaign", "enter_menu", mode, "save")
+check("the save screen starts on slot 1", get(mode, "menu") == "save" and get(mode, "menu_row") == 1)
+libcall("campaign", "enter_menu", mode, "main")
+check("the main menu starts on its first row", get(mode, "menu") == "main" and get(mode, "menu_row") == 0)
+libcall("campaign", "leave_menu", mode)
+check("leave_menu", get(mode, "menu") == "")
+put(ps, "weapon", "pistol")
+put(ps, "bullets", 37)
+check("current_ammo of the pistol", libcall("campaign", "current_ammo", ps) == 37)
+put(ps, "weapon", "fist")
+check("current_ammo of the fist", libcall("campaign", "current_ammo", ps) == 0)
+put(ps, "weapon", "pistol")
+secrets = sum(1 for s in get(get(mode, "data"), "sectors") if get(s, "special") == 9)
+check("secret_total", libcall("campaign", "secret_total", mode) == secrets, (secrets,))
+'''
+
+STEPS["console"] = '''
+# The console cheats of `demo()` (IDCLIP, IDBEHOLD, IDCHOPPERS, IDMYPOS, IDDT, IDMUS, IDDQD, IDFA, IDKFA), plus
+# HELP, CLEAR, spaces in a command and IDCLEV.
+call(mode, "restart")
+put(mode, "testing", True)
+await frames(2)
+ps = call(mode, "primary")
+marine = unreal.GameplayStatics.get_player_pawn(world, 0)
+
+
+def run(text):
+    return libcall("console", "execute", mode, text, controller)
+
+
+check("IDCLIP on", run("idclip") == "NOCLIP ON" and get(ps, "noclip"))
+await frames(3)
+movement = get(marine, "character_movement")
+check("IDCLIP applies to the marine",
+      get(marine, "noclip_applied") and movement.movement_mode == unreal.MovementMode.MOVE_FLYING)
+check("IDCLIP off", run("idclip") == "NOCLIP OFF" and not get(ps, "noclip"))
+await frames(3)
+check("IDCLIP off applies", not get(marine, "noclip_applied")
+      and movement.movement_mode == unreal.MovementMode.MOVE_WALKING)
+for letter, power, seconds in (("v", 0, 30), ("i", 1, 60), ("r", 2, 60)):
+    answer = run("idbehold" + letter)
+    check("IDBEHOLD" + letter.upper() + " on", answer.endswith("ON") and abs(call(ps, "power", power) - seconds) < 1,
+          (answer, call(ps, "power", power)))
+    answer = run("idbehold" + letter)
+    check("IDBEHOLD" + letter.upper() + " off", answer.endswith("OFF") and call(ps, "power", power) == 0, answer)
+check("IDBEHOLDL on", run("idbeholdl").endswith("ON") and call(ps, "power", 3) > 100)
+check("IDBEHOLDL off", run("idbeholdl").endswith("OFF") and call(ps, "power", 3) == 0)
+check("IDBEHOLDS on", run("idbeholds") == "BERSERK ON" and get(ps, "berserk") and get(ps, "weapon") == "fist")
+check("IDBEHOLDS off", run("idbeholds") == "BERSERK OFF" and not get(ps, "berserk"))
+check("IDBEHOLDA on", run("idbeholda") == "ALL MAP ON" and get(ps, "all_map"))
+check("IDBEHOLDA off", run("idbeholda") == "ALL MAP OFF" and not get(ps, "all_map"))
+check("IDBEHOLD alone and with a wrong letter", "IDBEHOLD" in run("idbehold") and "IDBEHOLD" in run("idbeholdz"))
+weapons = set(get(ps, "weapons"))
+weapons.discard("chainsaw")
+put(ps, "weapons", weapons)
+check("IDCHOPPERS", run("idchoppers") == "CHAINSAW" and "chainsaw" in set(get(ps, "weapons")))
+controller.set_control_rotation(unreal.Rotator(0.0, 0.0, -90.0))
+here = run("idmypos")
+check("IDMYPOS", here.startswith("ANG=90 X=") and abs(float(here.split("X=")[1].split()[0]) - xy(marine)[0]) <= 1,
+      here)
+check("IDDT once", run("iddt") == "MAP SHOWS EVERY LINE" and get(mode, "automap_level") == 1)
+check("IDDT twice", run("iddt") == "MAP SHOWS EVERY LINE AND THING" and get(mode, "automap_level") == 2)
+check("IDDT a third time", run("iddt") == "MAP AS IT IS" and get(mode, "automap_level") == 0)
+music = get(mode, "music")
+check("IDMUS13", run("idmus13") == "CHANGING MUSIC TO E1M3" and get(music, "current") == "D_E1M3.mid",
+      get(music, "current"))
+check("IDMUS usage", run("idmus99").startswith("USAGE") and run("idmus").startswith("USAGE")
+      and run("idmus1x").startswith("USAGE"))
+check("IDDQD", run("iddqd") == "GOD MODE ON" and get(ps, "god_mode") and run("iddqd") == "GOD MODE OFF")
+check("a command is read without case or spaces", run("  Id DQd ") == "GOD MODE ON" and run("IDDQD") == "GOD MODE OFF")
+check("IDFA", run("idfa") == "FULL ARSENAL" and {"bfg", "chainsaw"} <= set(get(ps, "weapons"))
+      and not set(get(ps, "keys")) and call(ps, "ammo", "cells") == 300 and get(ps, "armor") == 200)
+check("IDKFA", run("idkfa") == "FULL ARSENAL AND KEYS" and set(get(ps, "keys")) == {"blue", "yellow", "red"}
+      and dict(get(ps, "key_kinds")) == {"blue": 5, "yellow": 6, "red": 13})
+check("an unknown command", run("idxyz").startswith("UNKNOWN") and run("xyzzy").startswith("UNKNOWN"))
+check("HELP", run("help").startswith("IDDQD IDFA IDKFA"))
+check("CLEAR", run("clear") == "" and len(get(mode, "console_lines")) == 0)
+check("IDCLEV usage", run("idclev1").startswith("USAGE") and run("idclevxy").startswith("USAGE"))
+check("IDCLEV of a map the data set lacks", run("idclev99") == "INVALID MAP")
+answer = run("idclev12")
+check("IDCLEV12 warps to E1M2", answer == "WARPED TO E1M2" and get(mode, "marker") == "E1M2"
+      and get(mode, "menu") == "console", (answer, get(mode, "marker"), get(mode, "menu")))
+put(mode, "menu", "")
+ps = call(mode, "primary")
+libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps))
+put(mode, "testing", True)
+check("E1M1 loads again", get(mode, "marker") == "E1M1")
+'''
+
+STEPS["saves"] = '''
+# Not in `demo()`: save, change the state, load, and check that the level, the marine, the monsters, the doors
+# and the counters came back as saved; a save of other game data and an empty slot are refused.
+await frames(30)
+ps = call(mode, "primary")
+marine = unreal.GameplayStatics.get_player_pawn(world, 0)
+put(ps, "god_mode", True)
+enemies = list(get(mode, "enemies"))
+for e in enemies:
+    put(e, "awake", True)
+doors = get(mode, "doors")
+door_index = sorted(doors.keys())[0]
+call(mode, "open_door", door_index)
+call(enemies[0], "hurt", 1000, None)
+put(ps, "armor", 42)
+put(ps, "keys", {"blue"})
+put(ps, "key_kinds", {"blue": 40})
+await frames(90)
+call(mode, "pickup", 2003, False, marine)
+put(ps, "weapon", "rocket")
+put(ps, "cooldown", 0.0)
+put(ps, "weapon_action", "")
+call(mode, "fire", ps)
+await frames(14)
+projectile_class = load("DoomProjectile")
+effect_class = load("DoomEffect")
+
+
+def kind(o):
+    return o.get_class().get_name()
+
+
+def state_now():
+    ps = call(mode, "primary")
+    marine = unreal.GameplayStatics.get_player_pawn(world, 0)
+    p = marine.get_actor_location()
+    things = []
+    for o in get(mode, "objects"):
+        if o is None or kind(o) == "DoomEffect_C":
+            continue
+        q = o.get_actor_location()
+        entry = [kind(o), round(q.x, 2), round(q.y, 2), round(q.z, 2), bool(get(o, "hidden"))]
+        if kind(o) == "DoomDemon_C":
+            entry += [get(o, "thing_id"), get(o, "health"), get(o, "dead"), get(o, "awake"), get(o, "prefix")]
+        elif kind(o) == "DoomBarrel_C":
+            entry += [get(o, "thing_id"), get(o, "health"), get(o, "exploded")]
+        elif kind(o) == "DoomProjectile_C":
+            entry += [round(get(o, "dx"), 4), round(get(o, "dy"), 4), get(o, "stage"), get(o, "weapon")]
+        else:
+            entry += [get(o, "thing_id"), get(o, "kind"), get(o, "taken")]
+        things.append(entry)
+    return {
+        "marker": get(mode, "marker"), "skill": get(mode, "skill"), "elapsed": round(get(mode, "elapsed"), 4),
+        "kills": get(mode, "kills"), "items": get(mode, "item_count"), "won": get(mode, "won"),
+        "secrets": sorted(get(mode, "secrets")), "triggered": sorted(get(mode, "triggered")),
+        "health": get(ps, "health"), "armor": get(ps, "armor"), "weapon": get(ps, "weapon"),
+        "ammo": [call(ps, "ammo", a) for a in ("bullets", "shells", "rockets", "cells")],
+        "weapons": sorted(get(ps, "weapons")), "keys": sorted(get(ps, "keys")),
+        "key_kinds": dict(get(ps, "key_kinds")), "god_mode": get(ps, "god_mode"), "dead": get(ps, "dead"),
+        "marine": [round(p.x, 2), round(p.y, 2), round(p.z, 2)], "yaw": round(get(controller, "yaw") % 360, 3),
+        "rng": table("rng__state"),
+        "doors": {i: [round(get(d, "height"), 4), get(d, "opened"), round(get(d, "timer"), 4)]
+                  for i, d in get(mode, "doors").items()},
+        "movers": {i: [round(get(m, "offset"), 4), get(m, "active")] for i, m in get(mode, "movers").items()},
+        "things": sorted(things, key=repr),
+    }
+
+
+slot = 4
+check("save_game writes a slot", libcall("campaign", "save_game", mode, slot)
+      and get(mode, "notice") == f"SAVED SLOT {slot}", get(mode, "notice"))
+saved = state_now()
+label = libcall("campaign", "slot_label", slot)
+check("the slot's menu row", label == f"{slot}: E1M1 / SKILL 3 / {int(saved['elapsed'])}s", label)
+check("the saved scene has a monster killed, a door open and a rocket in flight",
+      saved["kills"] == 1 and saved["doors"][door_index][1]
+      and any(t[0] == "DoomProjectile_C" for t in saved["things"]), (saved["kills"], saved["doors"][door_index]))
+# Change everything that the save holds.
+for e in get(mode, "enemies"):
+    call(e, "hurt", 5, None)
+    e.set_actor_location(vec(10000, 10000, 1000), False, True)
+put(doors[door_index], "height", 0.0)
+put(doors[door_index], "opened", False)
+put(mode, "kills", 77)
+put(mode, "item_count", 9)
+put(mode, "elapsed", 999.0)
+put(ps, "health", 3)
+put(ps, "armor", 0)
+put(ps, "keys", set())
+put(ps, "weapon", "pistol")
+marine.set_actor_location(vec(0, 0, 0), False, True)
+put(gi, "rng__state", 4242)
+check("the state changed", state_now() != saved)
+check("load_game reads the slot back", libcall("campaign", "load_game", mode, slot)
+      and get(mode, "notice") == f"LOADED SLOT {slot}", get(mode, "notice"))
+loaded = state_now()
+for key in saved:
+    check("restored: " + key, loaded[key] == saved[key],
+          "" if loaded[key] == saved[key] else (str(saved[key])[:300], str(loaded[key])[:300]))
+await frames(30)
+check("the loaded game runs", get(mode, "elapsed") > saved["elapsed"] and get(mode, "menu") == "")
+# A save of other game data, an empty slot and a dead marine are refused.
+state = libcall("campaign", "snapshot", mode)
+put(state, "source_sha256", "0" * 64)
+check("write_save of a foreign snapshot", libcall("rules", "write_save", libcall("dataset", "save_root"), 3, state) == "")
+check("a save of other game data is refused", not libcall("campaign", "load_game", mode, 3)
+      and get(mode, "notice") == "LOAD FAILED: Save belongs to another game data version", get(mode, "notice"))
+empty = libcall("rules", "save_path", libcall("dataset", "save_root"), 2)
+unreal.GameplayStatics.delete_game_in_slot(empty, 0)
+check("an empty slot is refused", not libcall("campaign", "load_game", mode, 2)
+      and get(mode, "notice").startswith("LOAD FAILED: "), get(mode, "notice"))
+check("an empty slot's menu row", libcall("campaign", "slot_label", 2) == "2: EMPTY")
+check("a slot that does not exist", libcall("rules", "save_path", "x", 6) == "")
+ps = call(mode, "primary")
+put(ps, "dead", True)
+check("a dead marine cannot save", not libcall("campaign", "save_game", mode, 1)
+      and get(mode, "notice") == "START A GAME BEFORE SAVING", get(mode, "notice"))
+put(ps, "dead", False)
+# The autosave at level start: the next map after an exit is saved to slot 0; after an episode's last map,
+# the ending.
+put(mode, "won", True)
+libcall("campaign", "advance", mode)
+check("advance loads the next map", get(mode, "marker") == "E1M2" and not get(mode, "won"), get(mode, "marker"))
+check("advance saves slot 0", libcall("campaign", "slot_label", 0).startswith("0: E1M2 / SKILL 3 / "),
+      libcall("campaign", "slot_label", 0))
+put(mode, "marker", "E1M8")
+libcall("campaign", "advance", mode)
+check("the episode's end", get(mode, "menu") == "ending" and get(mode, "finished_episode"))
+libcall("campaign", "enter_menu", mode, "main")
+ps = call(mode, "primary")
+libcall("campaign", "load_level", mode, "E1M1", 3, libcall("campaign", "inventory", ps))
+put(mode, "testing", True)
 '''
 
 STEPS["crushers"] = '''
