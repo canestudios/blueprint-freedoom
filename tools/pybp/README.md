@@ -22,6 +22,28 @@ so in a comment at that place.
 | `NAME: dict[...] = {...}`, `NAME: Global[T] = value` at module level | a variable of the game instance (`DoomGlobals`), named `<module>_<NAME>` |
 | any other module-level statement | a line of the module's generated `init_tables()`, run when the game starts |
 
+## Replication and remote calls
+
+| Source | Blueprint |
+| --- | --- |
+| `name: T = replicated(value)` | a variable replicated to the clients (the value is ignored: set defaults in `post_init`) |
+| `name: T = rep_notify(value, "callback")` | a RepNotify variable; its `OnRep_<name>` function calls `self.callback()` on a client |
+| `@server`, `@client` or `@multicast` on a method, with `@reliable` or without | a remote call: a custom event with the engine's net flags (Run on Server, Run on Owning Client, Multicast; Reliable) |
+
+A remote call is a custom event named as the method, with its parameters; an event has no local variables, so
+the method's body becomes the function `<name>_body`, which the event calls. Callers call the method by its name
+and the engine routes the call. Neither the Graph DSL nor editor Python can set a custom event's net flags: the
+build pastes the event as node text (`EditorAssetLibrary.ImportNodesFromText`, the editor's paste) with its
+`FunctionFlags`, before the events document gives it its parameters and body; it reads the flags back from the
+node's exported text and pastes the event again when they differ. A remote call returns nothing.
+
+The engine calls a native property's RepNotify on clients only; a Blueprint also calls it where the variable is
+set, the server included. `OnRep_<name>` therefore calls the source's callback only where the actor has no
+authority, as the Python game's callbacks run. A child class cannot declare its parent's variable again (Python's
+`DoomGameState` re-declares the level's totals as replicated properties): declare it replicated where it is first
+declared. Every source class that replicates turns replication on for its instances itself
+(`net.replicate`, as the Python game does).
+
 Methods named after engine events are called by the event: `begin_play`, `tick(delta_seconds)`, `end_play`,
 `receive_draw_hud(size_x, size_y)`, `actor_begin_overlap(other)`, `actor_end_overlap(other)`
 (`EVENTS` in `model.py`). `post_init` is called by the construction script. A method that a parent class of the
@@ -128,8 +150,12 @@ Default values of parameters are written at each call that leaves them out, in t
 (`carry: Inventory = Inventory()` makes an empty struct there); a parameter that has no value (Python's `None`
 for a number or a struct) takes a value of its type that stands for it, said in the docstring (`math.inf`, `""`).
 
+When a function's signature changes, the build first empties it (its nodes but the entry, and its local
+variables): the Graph DSL refuses to write a signature that the old body no longer fits (a parameter of another
+type, a local that is now a parameter). Every body is written again after a signature change. A variable or
+function that moved up to a parent class of the sources is removed from the child first.
+
 ## Not there yet
 
-- Remote calls (`@server`, `@client`, `@multicast`) and replicated variables: parsed, not applied.
 - Default values of class variables: set them in `post_init`.
 - A function library cannot spawn an actor: `spawn` there goes through `DoomGlobals.spawn_actor`.

@@ -37,6 +37,8 @@ ENGINE_MEMBERS = {
     "owner", "instigator", "controller", "tags", "mesh", "role", "score", "tick", "playerstate", "player", "pawn",
     "character", "hud",
 }
+# Engine classes a source may name as a value (`spawn(PointLight, location)`).
+ENGINE_CLASS_VALUES = {"PointLight", "DirectionalLight", "SkyLight", "PostProcessVolume"}
 MUTATORS = {
     "array": {"append", "extend", "clear", "insert", "remove", "pop"},
     "map": {"pop", "remove", "clear", "update"},
@@ -746,7 +748,11 @@ class Fn:
         if bt.k == "struct":
             struct = self.p.struct(bt.n)
             if struct is None:
-                raise self.fail(f"cannot set a member of the engine struct {bt.n}", target)
+                # A member of an engine struct held in a local (`settings.AutoExposureBias = 1.0`): its type is
+                # unknown to the translator, the value goes as it is.
+                if not (isinstance(base_node, ast.Name) and base_node.id in self.locals):
+                    raise self.fail(f"cannot set a member of the engine struct {bt.n} outside a local", target)
+                return [f"(setmembers `{bt.n}` :`StructRef` {base} :`{name}` {code})"]
             index = struct.index(name)
             if index < 0:
                 raise self.fail(f"{bt.n} has no field {name}", target)
@@ -856,6 +862,8 @@ class Fn:
                 return self.get_global(module, original), module.globals[original][0]
         if self.p.cls(name) is not None:
             return quote(f"{ROOT}/{name}.{name}_C"), T("class", name)
+        if name in ENGINE_CLASS_VALUES:
+            return quote(f"/Script/Engine.{name}"), T("class", name)
         raise self.fail(f"unknown name {name}", node)
 
     # -- expressions -------------------------------------------------------------------------------------------

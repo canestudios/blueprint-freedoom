@@ -1,6 +1,7 @@
 # Runs inside the editor (the MCP's execute_python): applies one phase of the build plan.
 # build.py prepends `PLAN`, `PHASE` and `ARGS`; `unreal`, `asyncio` and `call_tool` are provided by the tool.
 import json
+import re
 
 BEL = unreal.BlueprintEditorLibrary
 EAL = unreal.EditorAssetLibrary
@@ -109,6 +110,27 @@ async def ensure_members():
     replication = {"": unreal.BlueprintVariableReplication.NONE,
                    "replicated": unreal.BlueprintVariableReplication.REPLICATED,
                    "notify": unreal.BlueprintVariableReplication.REP_NOTIFY}
+    # A variable that moved up to a parent class of the sources goes from the child first: a Blueprint refuses
+    # a variable that a parent also has.
+    by_name = {item["path"].rsplit("/", 1)[-1]: item for item in plan["blueprints"]}
+    for item in plan["blueprints"]:
+        inherited, inherited_functions = set(), set()
+        parent = by_name.get(item["parent"])
+        while parent is not None:
+            inherited |= {var["name"] for var in parent["variables"]}
+            inherited_functions |= set(parent["functions"])
+            parent = by_name.get(parent["parent"])
+        bp = blueprint(item["path"])
+        for name in [str(n) for n in BEL.list_member_variable_names(bp)]:
+            if name in inherited:
+                await call_tool("BlueprintToolsets.BlueprintToolset.RemoveVariable",
+                                blueprint={"refPath": asset_ref(item["path"])}, name=name)
+                report["done"].append("moved up: " + item["path"] + "." + name)
+        for name in inherited_functions - set(item["functions"]) - set(item.get("overrides", [])):
+            graph = BEL.find_graph(bp, name)
+            if graph is not None:
+                BEL.remove_function_graph(bp, name)
+                report["done"].append("moved up: " + item["path"] + "." + name + "()")
     for item in plan["blueprints"]:
         bp = blueprint(item["path"])
         have = {str(n) for n in BEL.list_member_variable_names(bp)}
@@ -203,6 +225,94 @@ async def apply_defaults():
         await asyncio.sleep(0)
 
 
+async def clear_bodies():
+    """Empty the functions whose signature changes (their nodes but the entry, and their locals)."""
+    for item in plan["blueprints"]:
+        names = item.get("clear") or []
+        if not names:
+            continue
+        bp = blueprint(item["path"])
+        for name in names:
+            graph = BEL.find_graph(bp, name)
+            if graph is None:
+                continue
+            editor = unreal.BlueprintGraphEditor.get_graph_editor(graph)
+            nodes = [n for n in editor.list_all_nodes() if n.get_class().get_name() != "K2Node_FunctionEntry"]
+            if nodes:
+                editor.remove_nodes(nodes)
+            for local in list(editor.list_local_variable_names()):
+                editor.remove_local_variable(local)
+        BEL.compile_blueprint(bp)
+        report["done"].append("cleared " + str(len(names)) + " in " + item["path"])
+        await asyncio.sleep(0)
+
+
+def node_text(node):
+    """A graph node as the editor copies it (T3D): the only way to read a custom event's net flags."""
+    path = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()) + "pybp/node.t3d"
+    task = unreal.AssetExportTask()
+    task.object = node
+    task.exporter = unreal.ObjectExporterT3D()
+    task.filename = path
+    task.automated = True
+    task.prompt = False
+    task.replace_identical = True
+    if not unreal.Exporter.run_asset_export_task(task):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
+
+REMOTE_EVENT = '''Begin Object Class=/Script/BlueprintGraph.K2Node_CustomEvent Name="K2Node_CustomEvent_{index}"
+   CustomFunctionName="{name}"
+   FunctionFlags={flags}
+   NodePosY={y}
+End Object
+'''
+
+
+async def ensure_remote_events():
+    """The remote calls: custom events whose FunctionFlags carry the engine's net flags. Neither the Graph DSL nor
+    editor Python can set those flags, so the event is pasted (as the editor pastes copied nodes) with them; the
+    events document then fills in its parameters and body."""
+    for item in plan["blueprints"]:
+        wanted = item.get("remote") or []
+        if not wanted:
+            continue
+        bp = blueprint(item["path"])
+        graph = BEL.find_event_graph(bp)
+        editor = unreal.BlueprintGraphEditor.get_graph_editor(graph)
+        found = {}
+        for node in editor.list_all_nodes():
+            if node.get_class().get_name() != "K2Node_CustomEvent":
+                continue
+            text = node_text(node)
+            name = re.search(r'CustomFunctionName="([^"]*)"', text)
+            flags = re.search(r"FunctionFlags=(\d+)", text)
+            if name:
+                found[name.group(1)] = (node, int(flags.group(1)) if flags else 0)
+        for index, event in enumerate(wanted):
+            have = found.get(event["name"])
+            if have is not None and have[1] == event["flags"]:
+                continue
+            if have is not None:
+                editor.remove_nodes([have[0]])  # the events document writes its body again
+            if BEL.find_graph(bp, event["name"]) is not None:
+                BEL.remove_function_graph(bp, event["name"])  # it was a plain function
+            text = REMOTE_EVENT.format(index=900 + index, name=event["name"], flags=event["flags"], y=-400 - 200 * index)
+            made = EAL.import_nodes_from_text(graph, text)
+            if not made:
+                report["errors"].append(item["path"] + ": could not paste the remote event " + event["name"])
+            else:
+                report["done"].append("remote event " + item["path"] + "." + event["name"])
+        # The events document now, so that the events have their parameters before any caller is written.
+        with open(item["events_file"], encoding="utf-8") as handle:
+            if await write(item["path"], handle.read(), "", item["path"] + " events"):
+                report["done"].append(item["path"] + " events")
+        BEL.compile_blueprint(bp)
+        await asyncio.sleep(0)
+
+
 async def write(asset, dsl, scope, label):
     try:
         result = await call_tool(DSL + "Write", assetPath=asset_ref(asset), dsl=dsl, scope=scope)
@@ -278,6 +388,10 @@ elif PHASE == "overrides":
                                 blueprint={"refPath": asset_ref(item["path"])}, graphName=name)
         if item.get("overrides"):
             BEL.compile_blueprint(bp)
+elif PHASE == "clear":
+    await clear_bodies()
+elif PHASE == "remote":
+    await ensure_remote_events()
 elif PHASE == "bodies":
     await write_documents("bodies")
 elif PHASE == "compile":

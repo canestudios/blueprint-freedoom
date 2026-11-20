@@ -10,6 +10,7 @@ The editor must be serving MCP (python tools/ue_mcp.py start).
 from __future__ import annotations
 
 import ast
+import dataclasses
 import hashlib
 import json
 import sys
@@ -29,6 +30,9 @@ OUT = REPO / "Saved" / "pybp"
 BASIC = {"int": "int", "float": "double", "bool": "bool", "str": "string", "name": "name", "byte": "byte",
          "text": "text"}
 BASIC_STRUCTS = ("Vector", "Rotator", "Transform", "Vector2D", "LinearColor")
+# The engine's function flags of a remote call (EFunctionFlags): FUNC_Net, FUNC_NetReliable and where it runs.
+FUNC_NET, FUNC_RELIABLE = 0x40, 0x80
+FUNC_WHERE = {"server": 0x200000, "client": 0x1000000, "multicast": 0x4000}
 
 
 STOP_PLAY = """
@@ -154,10 +158,14 @@ def translate(prog: Program, api: Api) -> dict:
         asset_dir = dsl_dir / path.rsplit("/", 1)[-1]
         asset_dir.mkdir(exist_ok=True)
         signatures = []
+        entry = plan["blueprints"][-1]
+        entry["signature_hashes"] = {}
         for fn in functions:
             compiler = Fn(prog, api, fn)
             if fn.name not in overrides:
-                signatures.append(compiler.signature(with_locals=False) + ")")
+                text = compiler.signature(with_locals=False) + ")"
+                signatures.append(text)
+                entry["signature_hashes"][fn.name] = hashlib.sha256(text.encode()).hexdigest()
             try:
                 body = compiler.compile()
             except SourceError as exc:
@@ -199,8 +207,20 @@ def translate(prog: Program, api: Api) -> dict:
         ]
         if name == "DoomGlobals":
             variables += global_vars
-        blueprint(f"{ROOT}/{name}", cls.parent, variables, list(cls.methods.values()))
+        # A remote call is a custom event with the engine's net flags; an event has no local variables, so the
+        # method's body is the function `<name>_body`, which the event calls.
+        remote = [m for m in cls.methods.values() if m.rpc]
+        functions = [m for m in cls.methods.values() if not m.rpc]
+        for m in remote:
+            if m.returns:
+                errors.append(f"{cls.module.file}: {m.name}: a remote call returns nothing")
+            functions.append(dataclasses.replace(m, name=m.name + "_body", rpc=""))
+        blueprint(f"{ROOT}/{name}", cls.parent, variables, functions)
         entry = plan["blueprints"][-1]
+        entry["remote"] = [
+            {"name": m.name, "flags": FUNC_NET | FUNC_WHERE[m.rpc] | (FUNC_RELIABLE if m.reliable else 0)}
+            for m in remote
+        ]
         entry["components"] = [
             {"name": c[0], "class": c[1], "parent": c[2], "values": cls.component_values.get(c[0], {})}
             for c in cls.components
@@ -221,12 +241,31 @@ def translate(prog: Program, api: Api) -> dict:
                 events.append(f"(event `{event}`{params}\n  (`self.{method.name}`{' ' if args else ''}{args}))")
             if method.name == "post_init" and prog.engine_parent(name) not in ("ActorComponent", "Object"):
                 events.append("(fn `UserConstructionScript`\n  (`self.post_init`))")
+        for method in remote:
+            params = " ".join(f"({p.name} :type {json.dumps(reg.spell(p.type))})" for p in method.params)
+            args = "".join(f" :`{p.name}` {p.name}" for p in method.params)
+            events.append(f"(event `{method.name}`\n  (params {params})\n  (`self.{method.name}_body`{args}))"
+                          if params else f"(event `{method.name}`\n  (`self.{method.name}_body`))")
+        # A variable with a RepNotify calls `OnRep_<name>` (the editor's name for it) when it changes; that calls
+        # the source's callback on a client only, as the engine does for a native property (a Blueprint also
+        # calls it where the variable is set, the server included).
+        for var in cls.fields.values():
+            if var.rep != "notify":
+                continue
+            callback = prog.method_of(name, var.notify)
+            if callback is None or callback.params or callback.returns:
+                errors.append(f"{cls.module.file}: {var.name}: {var.notify!r} is no method without parameters")
+                continue
+            events.append(f"(fn `OnRep_{var.name}`\n  (if (not (`Actor.HasAuthority` :`self` self))\n"
+                          f"    (`self.{var.notify}`)))")
         if events:
             file = dsl_dir / name / "_events.dsl"
             file.write_text("\n".join(events), encoding="utf-8")
+            entry["events_file"] = str(file)
             plan["bodies"].append({"asset": f"{ROOT}/{name}", "scope": "", "file": str(file),
                                    "label": f"{ROOT}/{name} events",
-                                   "hash": hashlib.sha256("\n".join(events).encode()).hexdigest()})
+                                   "hash": hashlib.sha256(("\n".join(events) + json.dumps(entry["remote"]))
+                                                          .encode()).hexdigest()})
     api.save()
     plan["errors"] = errors
     return plan
@@ -264,13 +303,18 @@ def main(argv: list[str]) -> int:
     if not sig_changed:
         plan["signatures"] = []
         plan["bodies"] = [b for b in plan["bodies"] if state.get(b["label"]) != b["hash"]]
+    # A function whose signature changed loses its old body before the new signature is written: the old body
+    # may not fit it (a parameter of another type, a local that is now a parameter), and the write would fail.
+    for item in plan["blueprints"]:
+        item["clear"] = [name for name, digest in item.get("signature_hashes", {}).items()
+                         if state.get(f"signature {item['path']}.{name}") != digest]
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
     client = Client(timeout=3600)  # a phase of a full rebuild can take more than ten minutes
     # Assets cannot be rebuilt while a Play-In-Editor session uses them.
     client.python(STOP_PLAY)
     failed = False
-    phases = ["assets", "signatures", "overrides", "bodies", "compile", "defaults", "save"] if (
-        sig_changed or "--all" in argv) else ["bodies", "compile", "defaults", "save"]
+    phases = ["assets", "clear", "signatures", "overrides", "remote", "bodies", "compile", "defaults", "save"] if (
+        sig_changed or "--all" in argv) else ["remote", "bodies", "compile", "defaults", "save"]
     if "--assets" in argv and "assets" not in phases:
         phases.insert(0, "assets")
     for phase in phases:
@@ -289,6 +333,11 @@ def main(argv: list[str]) -> int:
                     state[item["label"]] = item["hash"]
                 elif phase == "bodies" and sig_changed:
                     state.pop(item["label"], None)
+            if phase == "signatures":
+                for item in plan["blueprints"]:
+                    if f"{item['path']} signatures" in done:
+                        for name, digest in item.get("signature_hashes", {}).items():
+                            state[f"signature {item['path']}.{name}"] = digest
         failed = failed or bool(report["errors"])
         if failed and phase in ("assets", "signatures"):
             break
