@@ -30,6 +30,11 @@ MATH = {
     "ceil": f"{ML}.FCeil", "exp": f"{ML}.Exp", "log": f"{ML}.Loge", "pow": f"{ML}.MultiplyMultiply_FloatFloat",
 }
 MATH_INT = {"floor", "ceil"}
+# Members of the engine's actor classes that a local variable of a Blueprint may not be named after.
+ENGINE_MEMBERS = {
+    "owner", "instigator", "controller", "tags", "mesh", "role", "score", "tick", "playerstate", "player", "pawn",
+    "character", "hud",
+}
 MUTATORS = {
     "array": {"append", "extend", "clear", "insert", "remove", "pop"},
     "map": {"pop", "remove", "clear", "update"},
@@ -168,7 +173,8 @@ class Fn:
         return self.rd(self.empties[t])
 
     def graph_name(self, name: str) -> str:
-        return name + "_l" if name in self.taken else name
+        # Names are compared without case in a Blueprint, and the engine's own members count too.
+        return name + "_l" if name in self.taken or name.lower() in ENGINE_MEMBERS else name
 
     def rd(self, name: str) -> str:
         return f"(`local.{self.graph_name(name)}`)"
@@ -339,7 +345,7 @@ class Fn:
             return
         known = self.locals.get(name)
         if known is not None and known != t and t.k != "any":
-            if {known.k, t.k} == {"int", "float"}:
+            if {known.k, t.k} == {"int", "float"} or (known.k == "object" and t.k == "object"):
                 return
             raise self.fail(f"local {name} is {known}, not {t}", node)
         if known is None:
@@ -433,8 +439,10 @@ class Fn:
             return self.loop(f"(while {test}", [], body)
         # The condition runs statements: it is computed into a flag before the loop and at the end of each turn.
         flag = self.temp(BOOL, "loop")
+        self.pre += [(code, True) for code, _ in pre] + [(self.wr(flag, test), True)]
+        # The same condition again at the end of each turn: compiled anew, since a name is bound only once.
+        test, pre, _ = self.capture(lambda: self.cond(s.test))
         again = [code for code, _ in pre] + [self.wr(flag, test)]
-        self.pre += [(code, True) for code in again]
         if run is None:
             return self.loop(f"(while {self.rd(flag)}", [], body, again)
         guarded = chr(10).join([f"(if {self.rd(run)}", *self.indent(again)]) + ")"
@@ -916,7 +924,8 @@ class Fn:
         t = at if at.k not in ("any", "void") else bt
         if at.k != bt.k and {at.k, bt.k} == {"int", "float"}:
             t = FLOAT
-        simple = not any(i for _, i in pre_a + pre_b) and not unsafe_a and not unsafe_b
+        # A Select node of literals gives strings: an enum is chosen by a branch into a typed local.
+        simple = not any(i for _, i in pre_a + pre_b) and not unsafe_a and not unsafe_b and t.k != "enum"
         if simple:
             self.pre += pre_a + pre_b
             return f"(select `bool` {test} :`false` {self.fit(b, bt, t)} :`true` {self.fit(a, at, t)})", t
@@ -1075,7 +1084,7 @@ class Fn:
             if base_node.id == "math" and base_node.id not in self.locals:
                 return self.literal(getattr(math, name), FLOAT, want)
             if self.p.reg.is_enum(base_node.id) and base_node.id not in self.locals:
-                return quote(name), T("enum", base_node.id)
+                return quote(name.rstrip("_")), T("enum", base_node.id)
             module = self.module_named(base_node.id)
             if module is not None:
                 if name in module.consts:
@@ -1228,7 +1237,7 @@ class Fn:
             if first_type is None:
                 first_type = t
             code = self.fit(code, t, wanted)
-            parts.append(code if pin.name == "self" else f":`{pin.name}` {code}")
+            parts.append(f":`{pin.name}` {code}")
         if positional or keywords:
             raise self.fail(f"{schema.ref}: unexpected arguments {list(keywords) or len(positional)}", node)
         code = f"({' '.join(parts)})"
@@ -1370,6 +1379,13 @@ class Fn:
             return []
         if name == "spawn":
             return [self.spawn(node)]
+        if name == "make":
+            # make(EngineStruct, Member=value, ...): a struct of the engine, by its member names.
+            kind = self.p.reg.parse(args[0])
+            parts = [f"make `{kind.n}`"]
+            for keyword in node.keywords:
+                parts.append(f":`{keyword.arg}` {self.expr(keyword.value)[0]}")
+            return [(f"({' '.join(parts)})", kind)]
         if name in ("any", "all", "sum"):
             return self.reduce(name, node)
         if name in ("list", "set", "dict") and not args:

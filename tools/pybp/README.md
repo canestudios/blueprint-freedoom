@@ -1,0 +1,115 @@
+# The Blueprint sources and their translator
+
+`Blueprints/doom/*.py` is the game. Each file is one module of the Python game (unrealpy-freedoom,
+`Python/doom`) written again in a typed subset of Python. The files are parsed with `ast`, never run;
+`tools/build.py` turns them into Blueprint assets under `/Game/DoomBP` through the editor's MCP server.
+
+The rule of the port: **same names, same logic, same order of steps**. A function here should read like its
+Python original with types added. Where a Blueprint cannot do what Python does, do the nearest thing and say
+so in a comment at that place.
+
+## What becomes what
+
+| Source | Blueprint |
+| --- | --- |
+| top-level `def` | a function of the module's function library, `/Game/DoomBP/<module>` |
+| `class X(Struct)` | a user-defined struct, `/Game/DoomBP/structs/X` |
+| `class X(Parent)` | a Blueprint class `/Game/DoomBP/X`; `Parent` is an engine class or a class of the sources |
+| annotated class field | a variable of the class |
+| `name = component(Class, parent="Other", prop=value)` | a component (the properties are set on its template) |
+| `prop = Value` in a class body | a class default (`default_pawn_class = DoomMarine`) |
+| `NAME = 3` / `NAME: float = 1 / 35` at module level | a constant, written into the graphs as a literal |
+| `NAME: dict[...] = {...}`, `NAME: Global[T] = value` at module level | a variable of the game instance (`DoomGlobals`), named `<module>_<NAME>` |
+| any other module-level statement | a line of the module's generated `init_tables()`, run when the game starts |
+
+Methods named after engine events are called by the event: `begin_play`, `tick(delta_seconds)`, `end_play`,
+`receive_draw_hud(size_x, size_y)`, `actor_begin_overlap(other)`, `actor_end_overlap(other)`
+(`EVENTS` in `model.py`). `post_init` is called by the construction script. A method that a parent class of the
+sources also has is a Blueprint function override; `super().method()` calls the parent's.
+
+## Types
+
+`int`, `float`, `bool`, `str`, `Name`, `list[T]`, `dict[K, V]`, `set[T]`, `Class[T]`, struct and class names
+(of the sources or of the engine: `Vector`, `Actor`, `MaterialInstanceDynamic`...), engine enums (`EMovementMode`).
+A function returns one value or a `tuple[...]` (several output pins); there are no tuple values otherwise.
+
+A container cannot hold a container: wrap the inner one in a struct (`IntList`, `FrameList` in `data.py`).
+Parameters of container type are passed by reference.
+
+**Structs are values.** `x = self.things[i]` copies. What the Python game changes in place through a dict
+is an object class here (`records.py`). Changing a member of a struct that sits inside a container
+(`self.graph[a].items.append(x)`, `face.side.x = 1`) is translated as copy, change, store back.
+
+## Statements and expressions
+
+Supported: assignment (also `a, b = f()` and `a, b = b, a`), `if`/`elif`/`else`, `for` over `range`, a list,
+`enumerate(list)`, a set, a dict, `d.items()`, `d.values()`; `while`, `break`, `continue`, `return`, `del d[k]`,
+augmented assignment, f-strings, conditional expressions, `and`/`or`/`not`, comparisons and `in`,
+`len abs min max int float str bool round`, `math.*`, list/dict/set/str methods (see `compile.py`),
+list comprehensions with one `for` (the target needs a declared type), `any`/`all`/`sum` over a generator.
+
+Not supported: nested functions and lambdas, `try`, tuple values, slices of lists, `for a, b in list`
+(read the struct's fields in the body), `min`/`max` of a list (write the loop), generators.
+
+A local's type is the type of its first assignment; annotate it when that is `None` or an empty container
+(`best: DoomMarine = None`, `found: list[int] = []`).
+
+Helpers of the dialect:
+
+| Helper | Meaning |
+| --- | --- |
+| `Owner.Function(target, arg, Pin=value)` | an engine function by its authored name (`Actor.K2_GetActorLocation(a)`); positional arguments follow the pin order, keywords are pin names |
+| `Owner.Function(...).Pin` | one output of a node that has several (`GameplayStatics.BreakHitResult(hit).HitActor`) |
+| `obj.Property` | an engine property (`movement.MaxWalkSpeed = 500.0`); its type is unknown to the translator |
+| `cast(Type, x)` | a pure cast: the object, or `None` when it is not one |
+| `isinstance(x, Type)` | whether the cast succeeds |
+| `as_(Type, x)` | tells the translator the type of `x`; makes no node |
+| `valid(x)`, `x is None` | `IsValid` |
+| `spawn(Class, location, rotation)` | spawns an actor (always, even where it overlaps) |
+| `X()` for an object class of the sources | constructs the object |
+| `X(a, b, field=c)` or a tuple where a struct is expected | makes the struct |
+| `make(EngineStruct, Member=value)` | makes an engine struct |
+| `EEnum.Value` | an enum value (`EDrawDebugTrace.None_` for `None`) |
+| `d.find(key)` | `(value, found)` in one lookup |
+
+Engine functions are looked up in the editor the first time (the DSL's `Schema`) and cached in
+`tools/api_cache.json`. Use `FindNodeReferences` to find an authored name:
+`python tools/ue_mcp.py call BlueprintToolsets.BlueprintDslToolset FindNodeReferences '{"assetPath":"/Game/DoomBP/common.common","query":"line trace"}'`
+(in Git Bash set `MSYS_NO_PATHCONV=1` first, or `/Game/...` is rewritten as a Windows path).
+
+## How a function is translated
+
+- Every Python local is a Blueprint local variable; a parameter that the body assigns gets a local copy.
+- A local named like a member of its class (or of the engine's actor classes) gets the suffix `_l`.
+- Expressions are trees of pure nodes. A call with an exec pin (every function of the sources, and impure
+  engine functions) is lifted out, in evaluation order, into a statement before the one that uses its result.
+- `a and b` / `a or b` become a branch when evaluating `b` may run a call or fail (a member of an object
+  that may be `None`, an index, a division): Blueprint's `AND` evaluates both sides.
+- A `while` whose condition runs calls keeps the condition in a flag computed before the loop and at the end
+  of each turn. `break` in a `while` clears a flag (the While Loop macro has no break).
+- `continue` is removed by moving what it skips into the other branch.
+- An iterable that is not a plain variable is copied into a local first (a pure node feeding a loop would be
+  evaluated on every turn).
+- `int / int` is real division, `%` follows Python's sign rule, `==` on strings is exact.
+
+The generated Graph DSL of every function is kept in `Saved/pybp/dsl/<asset>/<function>.dsl`; a build error
+quotes the DSL line it failed on.
+
+## Building
+
+```powershell
+python tools/ue_mcp.py start     # once: a headless editor serving MCP
+python tools/build.py --check    # translate only: reports source errors
+python tools/build.py            # translate and apply what changed; compiles and saves
+python tools/build.py --all      # rewrite everything (after a struct or signature went wrong)
+```
+
+A build stops a running Play-In-Editor session. `tools/ue_mcp.py py <file.py>` runs editor Python (Epic's
+`unreal` module; the value of the last expression is printed), which is how the tests and the benchmarks
+drive a Play-In-Editor session (`bench/blueprint_bench.py` shows the pattern).
+
+## Not there yet
+
+- Remote calls (`@server`, `@client`, `@multicast`) and replicated variables: parsed, not applied.
+- Default values of class variables: set them in `post_init`.
+- A function library cannot spawn an actor: `spawn` there goes through `DoomGlobals.spawn_actor`.

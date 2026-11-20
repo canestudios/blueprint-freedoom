@@ -74,6 +74,7 @@ class Cls:
     fields: dict[str, Var] = field(default_factory=dict)
     methods: dict[str, Func] = field(default_factory=dict)
     components: list[tuple[str, str, str]] = field(default_factory=list)  # name, class, parent component
+    component_values: dict[str, dict[str, Any]] = field(default_factory=dict)  # name -> property defaults
     defaults: dict[str, ast.AST] = field(default_factory=dict)
 
 
@@ -244,6 +245,9 @@ class Program:
                     parent = next((ast.literal_eval(k.value) for k in value.keywords if k.arg == "parent"), "")
                     kind = ast.unparse(value.args[0])
                     cls.components.append((name, kind, parent))
+                    cls.component_values[name] = {
+                        k.arg: ast.literal_eval(k.value) for k in value.keywords if k.arg and k.arg != "parent"
+                    }
                     cls.fields[name] = Var(name, T("object", kind))
                 else:
                     cls.defaults[name] = value

@@ -127,6 +127,73 @@ async def ensure_members():
         await asyncio.sleep(0)
 
 
+async def ensure_components():
+    sub = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
+    lib = unreal.SubobjectDataBlueprintFunctionLibrary
+    for item in plan["blueprints"]:
+        if not item.get("components"):
+            continue
+        bp = blueprint(item["path"])
+        handles = sub.k2_gather_subobject_data_for_blueprint(bp)
+        names = {}
+        for handle in handles:
+            data = lib.get_data(handle)
+            names[str(lib.get_variable_name(data))] = handle
+        lower = {key.lower(): key for key in names}
+        for comp in item["components"]:
+            if comp["name"].lower() in lower:
+                continue
+            if comp["name"].lower() + "_0" in lower:
+                # A name the engine suffixed (it compares names without case): give it its own.
+                sub.rename_subobject(names[lower[comp["name"].lower() + "_0"]], unreal.Text(comp["name"] + "_part"))
+                sub.rename_subobject(names[lower[comp["name"].lower() + "_0"]], unreal.Text(comp["name"]))
+                continue
+            parent = names.get(comp["parent"]) if comp["parent"] else handles[0]
+            if parent is None:
+                report["errors"].append(item["path"] + ": no component " + comp["parent"] + " among "
+                                        + ", ".join(sorted(names)))
+                continue
+            params = unreal.AddNewSubobjectParams(parent_handle=parent, new_class=class_of(comp["class"]),
+                                                  blueprint_context=bp)
+            handle, reason = sub.add_new_subobject(params)
+            if not lib.is_handle_valid(handle):
+                report["errors"].append(item["path"] + ": component " + comp["name"] + ": " + str(reason))
+                continue
+            given = str(lib.get_variable_name(lib.get_data(handle)))
+            if given.lower() != comp["name"].lower():
+                sub.rename_subobject(handle, unreal.Text(comp["name"]))
+            names[comp["name"]] = handle
+            lower[comp["name"].lower()] = comp["name"]
+            report["done"].append("component " + item["path"] + "." + comp["name"])
+        for comp in item["components"]:
+            handle = names.get(comp["name"]) or names.get(lower.get(comp["name"].lower(), ""))
+            if handle is None:
+                continue
+            template = lib.get_object_for_blueprint(lib.get_data(handle), bp)
+            for key, value in comp.get("values", {}).items():
+                if template.get_editor_property(key) != value:
+                    template.set_editor_property(key, value)
+        BEL.compile_blueprint(bp)
+        await asyncio.sleep(0)
+
+
+async def apply_defaults():
+    for item in plan["blueprints"]:
+        if not item.get("defaults"):
+            continue
+        bp = blueprint(item["path"])
+        cdo = unreal.get_default_object(bp.generated_class())
+        for key, value in item["defaults"].items():
+            try:
+                wanted = class_of(value["class"]) if "class" in value else value["value"]
+                if cdo.get_editor_property(key) != wanted:
+                    cdo.set_editor_property(key, wanted)
+                    report["done"].append("default " + item["path"] + "." + key)
+            except Exception as exc:
+                report["errors"].append(item["path"] + "." + key + ": " + str(exc))
+        await asyncio.sleep(0)
+
+
 async def write(asset, dsl, scope, label):
     try:
         result = await call_tool(DSL + "Write", assetPath=asset_ref(asset), dsl=dsl, scope=scope)
@@ -186,6 +253,7 @@ async def compile_all():
 
 if PHASE == "assets":
     await ensure_blueprints()
+    await ensure_components()
     await ensure_structs()
     await ensure_members()
 elif PHASE == "signatures":
@@ -205,6 +273,8 @@ elif PHASE == "bodies":
     await write_documents("bodies")
 elif PHASE == "compile":
     await compile_all()
+elif PHASE == "defaults":
+    await apply_defaults()
 elif PHASE == "save":
     EAL.save_directory("/Game/DoomBP", only_if_is_dirty=True, recursive=True)
 json.dumps(report)

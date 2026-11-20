@@ -9,6 +9,7 @@ The editor must be serving MCP (python tools/ue_mcp.py start).
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import sys
@@ -199,8 +200,20 @@ def translate(prog: Program, api: Api) -> dict:
         if name == "DoomGlobals":
             variables += global_vars
         blueprint(f"{ROOT}/{name}", cls.parent, variables, list(cls.methods.values()))
+        entry = plan["blueprints"][-1]
+        entry["components"] = [
+            {"name": c[0], "class": c[1], "parent": c[2], "values": cls.component_values.get(c[0], {})}
+            for c in cls.components
+        ]
+        entry["defaults"] = {
+            key: {"class": value.id} if isinstance(value, ast.Name) and prog.cls(value.id) else
+            {"value": default_text(prog, cls.module, value)}
+            for key, value in cls.defaults.items()
+        }
         events = []
         for method in cls.methods.values():
+            if prog.method_of(cls.parent, method.name) is not None:
+                continue  # the parent's event graph already calls this method: the override runs
             if method.name in EVENTS:
                 event, names = EVENTS[method.name]
                 args = " ".join(f":`{p.name}` {n}" for p, n in zip(method.params, names, strict=False))
@@ -256,8 +269,8 @@ def main(argv: list[str]) -> int:
     # Assets cannot be rebuilt while a Play-In-Editor session uses them.
     client.python(STOP_PLAY)
     failed = False
-    phases = ["assets", "signatures", "overrides", "bodies", "compile", "save"] if sig_changed or "--all" in argv else [
-        "bodies", "compile", "save"]
+    phases = ["assets", "signatures", "overrides", "bodies", "compile", "defaults", "save"] if (
+        sig_changed or "--all" in argv) else ["bodies", "compile", "defaults", "save"]
     if "--assets" in argv and "assets" not in phases:
         phases.insert(0, "assets")
     for phase in phases:

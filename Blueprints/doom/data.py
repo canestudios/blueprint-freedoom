@@ -248,3 +248,57 @@ class PortalList(Struct):
 class RoutePath(Struct):
     found: bool
     points: list[Vector2D]
+
+
+class AnimatedMaterial(Struct):
+    material: MaterialInstanceDynamic
+    frames: list[str]
+    phase: int
+
+
+class ScrollMaterial(Struct):
+    material: MaterialInstanceDynamic
+    width: int
+
+
+class Button(Struct):
+    material: MaterialInstanceDynamic
+    texture: str
+
+
+class ButtonList(Struct):
+    items: list[Button]
+
+
+class SpriteList(Struct):
+    items: list[DoomSprite]
+
+
+class RespawnEntry(Struct):
+    due: float
+    item: DoomSprite
+
+
+class Inventory(Struct):
+    """What a marine takes to the next map (`kept` false: nothing, a fresh start)."""
+
+    kept: bool
+    god_mode: bool
+    health: int
+    armor: int
+    bullets: int
+    shells: int
+    rockets: int
+    cells: int
+    weapon: str
+    backpack: bool
+    berserk: bool
+    armor_type: int
+    all_map: bool
+    weapons: list[str]
+    powers: list[float]
+
+
+class Temper(Struct):
+    eager: int  # map units within which the monster always fires
+    cap: float  # the highest chance that it holds fire, far away
