@@ -10,7 +10,8 @@
     "Calls into the engine",
     "Player state",
     "Level setup",
-    "Menus, console and saves"
+    "Menus, console and saves",
+    "Network game and lit mode"
   ],
   "benches": [
     {"name": "empty", "count": 200000, "base": "", "group": "Loops"},
@@ -77,7 +78,7 @@
     {"name": "base_player", "count": 20000, "base": "", "group": "Loops",
      "note": "the loop of `pickup` and `hurt` without the call: five fields of the player state set and two read. In Python they are replicated properties of an engine object, so each one goes through UnrealPy"},
     {"name": "pickup", "count": 5000, "base": "base_player", "group": "Player state",
-     "note": "eight kinds of pickup in turn, each one taken; it plays a sound and shows a message. Python's message is a client RPC (a UFunction call), the port's a plain function"},
+     "note": "eight kinds of pickup in turn, each one taken; it plays a sound and shows a message. The message is a client RPC on both sides (Python's a UFunction call, the port's a custom event with the net flags)"},
     {"name": "hurt", "count": 5000, "base": "base_player", "group": "Player state",
      "note": "1 to 16 damage against armor; it plays a sound"},
     {"name": "build", "count": 2, "base": "", "group": "Level setup",
@@ -98,7 +99,17 @@
     {"name": "where_am_i", "count": 5000, "base": "empty", "group": "Menus, console and saves",
      "note": "IDMYPOS: the marine's position and angle, three numbers formatted with no decimals (Python's format, the port's number-to-text conversion)"},
     {"name": "snapshot", "count": 20, "base": "", "group": "Menus, console and saves",
-     "note": "the state a save holds: every object, the player, the doors, movers and ceilings. Python builds a dict and makes it fit JSON (`finite`, the generator's state included); the port fills a SaveGame object"}
+     "note": "the state a save holds: every object, the player, the doors, movers and ceilings. Python builds a dict and makes it fit JSON (`finite`, the generator's state included); the port fills a SaveGame object"},
+    {"name": "mover_values", "count": 5000, "base": "empty", "group": "Network game and lit mode",
+     "note": "the server's mirror of every door, floor and ceiling for the replicated game state (`publish` sends it when it changed): the moving sectors in the order both machines derive from the map"},
+    {"name": "intermission_stats", "count": 5000, "base": "empty", "group": "Network game and lit mode",
+     "note": "the network intermission's rows: one per player state (one marine here), percentages and the frag table. Python builds a dict per row, the port a struct"},
+    {"name": "surface_normals", "count": 200, "base": "empty", "group": "Network game and lit mode",
+     "note": "the lit mode's vertex normals of a section made of the map's first 64 floor polygons: cross products summed per vertex, then normalised (Python's lists of floats and engine vectors, the port's arrays of vectors)"},
+    {"name": "sector_factor", "count": 50000, "base": "empty", "group": "Network game and lit mode",
+     "note": "the brightness of a flickering or blinking light sector at a time, every kind in turn (`hash_noise`, sines, modulos)"},
+    {"name": "hash_noise", "count": 100000, "base": "empty", "group": "Network game and lit mode",
+     "note": "the lit mode's noise: a sine, a product and a modulo"}
   ],
   "frame": {
     "seed": 1,

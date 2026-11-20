@@ -132,9 +132,9 @@ def frame_section(spec: dict, python: dict, sides: list[tuple[str, dict]]) -> tu
         if len(medians) == 2:
             cells.append(ratio(medians[0], medians[1]))
         lines.append(f"| {part} | " + " | ".join(cells) + " |")
-    unported = [run["unported"] / len(run["steps"]) * 1e3 for run in py_runs]
+    unported = [run.get("unported", 0.0) / len(run["steps"]) * 1e3 for run in py_runs]
     mode_only = [parts[0] - extra for parts, extra in zip(py_parts, unported, strict=True)]
-    lines += [
+    lines += [""] if not any(unported) else [
         "",
         f"The Python game mode's tick does work the port does not have yet: it mirrors the level into the replicated "
         f"game state (`publish`) and encodes the player state for replication (`sync`). Those took {spread(unported)} ms per frame of the Python figure "

@@ -9,8 +9,8 @@ in unrealpy-freedoom and brought over (below).
 
 ## Status
 
-The port is in progress. The single-player game is ported whole: the title menu starts it, and `tests/smoke.py`
-passes. The lit (Lumen) mode and the network game are not ported yet. What is here today:
+The whole game is ported: the single-player game, the network game (co-op, deathmatch and altdeath on a listen
+server) and the lit (Lumen) mode. `tests/smoke.py` and `tests/net.py` pass. What is here today:
 
 | Part | State |
 | --- | --- |
@@ -18,7 +18,7 @@ passes. The lit (Lumen) mode and the network game are not ported yet. What is he
 | Data layer: structs, tables, baked maps | done |
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
-| Benchmarks against the Python game | 53 functions and a whole-frame scene, all results equal, in the editor and in a packaged game |
+| Benchmarks against the Python game | 58 functions (five of the network game and the lit mode) and a whole-frame scene, all results equal, in the editor and in a packaged game |
 | Packaging (Win64, launcher engine, no C++) | works (`bench/run_cooked.py` packages into `Saved/StagedBuilds`) |
 | Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
 | Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
@@ -26,8 +26,8 @@ passes. The lit (Lumen) mode and the network game are not ported yet. What is he
 | Doors, lifts, floors, exits, teleports, crushers | ported, runs (teleports untested) |
 | Screen: status bar, weapon and muzzle flashes, screen flashes, invulnerability tint, automap (IDDT), intermission, episode end | ported, checked on screenshots against the Python game's |
 | Menus (title, new game, load, save), cheat console, saves (quick save and load, autosave at level start) | ported, tested by calling the functions (the key handling is untested: nothing presses a key) |
-| The menu's lighting rows and sliders | the menu logic is ported; the lit mode they switch is not, so they never show |
-| Lighting (Lumen), networking (co-op, deathmatch, their intermissions) | not yet |
+| Network game: co-op, deathmatch, altdeath, their intermissions, client cheats, item respawn | ported, tested with a listen server and a client in one Play-In-Editor session (`tests/net.py`) |
+| Lighting (Lumen): lit materials, lights, flashes, the menu's rows and sliders | ported; off by default, as the project's settings leave Lumen off (see [Lit mode](#lit-mode)) |
 
 ## How the Blueprints are written
 
@@ -48,8 +48,29 @@ the editor's MCP server (`ModelContextProtocol` plugin); the generated DSL of ev
 
 Where Blueprints cannot follow Python, the port does the nearest thing:
 
-- **No multiple inheritance**: `LevelRuntime` is an actor class that `DoomHangarMode` derives from, and the
-  engine's game mode is a thin shell that spawns it.
+- **No multiple inheritance**: in Python, `LevelRuntime` is a mixin of the engine's game mode (`DoomHangarMode`,
+  the simulation) and of the engine's game state (`DoomGameState`, a client's level). Here `LevelRuntime` is an
+  actor class and both derive from it: the engine's game mode, `DoomGame`, is a shell that spawns
+  `DoomHangarMode` (an actor that never replicates) and then `DoomGameState` (a replicated, always relevant
+  actor; the engine keeps its own plain game state). A client has no `DoomHangarMode`, so `mode_now()` returns
+  the `DoomHangarMode` where there is one and the `DoomGameState` otherwise, typed `LevelRuntime`, as the Python
+  game's is a game mode or a game state. What both need is on `LevelRuntime` as in Python (`match`, `marines`,
+  `everyone_dead`, `aim_direction`, `sound`, `effect`...); code that only runs in the simulation casts the
+  runtime to `DoomHangarMode` where Python calls the game mode's methods through it (the menus' single-player
+  screens, damage, a server's remote calls). The level's totals and flags that Python's game state declares
+  again as replicated properties are declared replicated once, on `LevelRuntime` (a Blueprint child cannot
+  re-declare its parent's variable); the game mode's copies never replicate since it is not a replicated
+  actor, and `publish` copies them into the game state's.
+- **The host's options**: Python reads `DOOM_MATCH`, `DOOM_FRAGLIMIT`, `DOOM_TIMELIMIT`, `DOOM_MONSTERS` and
+  `DOOM_MAP` from the environment (and `key=value` arguments of `host`). A Blueprint cannot read the environment:
+  the options are the `key=value` options of the host's map URL (`?listen?match=deathmatch?fraglimit=10`),
+  which `DoomGame` hands to `net.apply_args`. Likewise `DOOM_LIGHTING` is the command line's `-DOOM_LIGHTING=`,
+  and the lit mode's tuning variables (`DOOM_LIGHT_UNIT`...) are their defaults.
+- **Remote calls and RepNotify**: a remote call is a custom event that calls the method's body
+  (`<name>_body`); a RepNotify variable's `OnRep_<name>` calls the Python callback only on a client, where the
+  engine calls it for a native property (see `tools/pybp/README.md`). Sets cannot replicate in either game:
+  the weapons and keys go as `weapon_bits` and `key_kinds_rep`, as in Python. A monster's `facing` is one
+  replicated variable, where Python keeps the server's value and a replicated copy (`facing_rep`).
 - **Structs are values**: what Python changes in place through a dict (doors, floors, ceilings) is an object
   class (`records.py`); read-only map data is structs.
 - **No containers inside containers**: a list kept in a map is wrapped in a struct (`FrameList`, `IntList`).
@@ -79,6 +100,91 @@ WASD move, the mouse turns, left button fires, E uses, left Shift runs, 1-8 and 
 Tab shows the automap, R restarts the level, Enter goes on after an exit. Esc opens the menu (arrows or WASD
 choose and change, Enter confirms, Esc goes back), F1 the cheat console (`HELP` lists the cheats), F5 saves to
 slot 5 and F9 loads it.
+
+## Network game
+
+Co-op, deathmatch and altdeath as the Python game plays them (its README's "Co-op" and "Deathmatch": the server
+simulates, the clients build the level from their own copy of the map and show what replicates). The Python
+game starts with `doom.game:host` and `doom.game:join`; a Blueprint game has no such entry point, so the engine's
+own URLs do the same:
+
+```powershell
+$ue = "C:\Program Files\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe"
+# the host: a listen server on the default map (UDP port 7777), with its options
+& $ue "$PWD\BlueprintDoom.uproject" "/Engine/Maps/Entry?listen?match=deathmatch?fraglimit=10" -game -windowed -ResX=1280 -ResY=720
+# every other player: the host's address as the map
+& $ue "$PWD\BlueprintDoom.uproject" 192.168.1.20 -game -windowed -ResX=1280 -ResY=720
+```
+
+A packaged game takes the same arguments (`BlueprintDoom.exe /Engine/Maps/Entry?listen...`), and `open
+<address>` in the engine console joins from a running game. In the editor, Play-In-Editor with "Play As Listen
+Server" and two or more players runs a host and clients in one process. Such an in-process server takes no URL
+options (the play settings' "Server Game Options" are for a server in a process of its own), so the host
+travels to the map with them: `servertravel /Engine/Maps/Entry?match=altdeath` in its console, which is what
+`tests/net.py` does.
+
+| Option | Python's environment variable | Values |
+| --- | --- | --- |
+| `match` | `DOOM_MATCH` | `coop` (default), `deathmatch`, `altdeath` |
+| `monsters` | `DOOM_MONSTERS` | `0` or `1`; default `1` in co-op, `0` in the deathmatch modes |
+| `fraglimit` | `DOOM_FRAGLIMIT` | frags that end the level, `0` for none (default) |
+| `timelimit` | `DOOM_TIMELIMIT` | minutes that end the level, `0` for none (default) |
+| `map` | `DOOM_MAP` | the first map, e.g. `E1M5` (default `E1M1`) |
+
+```powershell
+python tests/net.py                  # co-op and deathmatch, each a listen server and a client in Play-In-Editor
+```
+
+## Lit mode
+
+`lighting.py` is the Python game's lit (Lumen) mode (its README's "Lighting"): at the first level start the game
+reads the engine's console variables and lights the level with Lumen only when Lumen global illumination and
+reflections, hardware ray tracing and the compute skin cache are all on, and the lit materials exist. This
+project leaves them off, as the Python project does, so the game keeps Doom's flat look, the menu shows no
+`LIGHTING` row, and the tests and benchmarks run the classic look. To get the lit look, turn on what the Python
+README lists (Project Settings, Rendering: Lumen GI and reflections, hardware ray tracing, the skin cache;
+Windows: DirectX 12 with SM6) and restart the editor; or, without changing the project, give them on the command
+line:
+
+```powershell
+& $ue "$PWD\BlueprintDoom.uproject" -game -dx12 "-ini:Engine:[/Script/Engine.RendererSettings]:r.DynamicGlobalIlluminationMethod=1,[/Script/Engine.RendererSettings]:r.ReflectionMethod=1,[/Script/Engine.RendererSettings]:r.RayTracing=True,[/Script/Engine.RendererSettings]:r.Lumen.HardwareRayTracing=True,[/Script/Engine.RendererSettings]:r.SkinCache.CompileShaders=True"
+```
+
+`-DOOM_LIGHTING=unlit` keeps the classic look where the lit one could run, `-DOOM_LIGHTING=lit` logs what is
+missing where it cannot (Python's environment variable `DOOM_LIGHTING`). Where it is supported, the menu's
+`LIGHTING: LIT / CLASSIC` row switches the look in the running level and the three sliders appear, as in Python.
+
+```powershell
+python tools/ue_mcp.py start -dx12 -sm6 -RenderOffscreen <the -ini: argument of: python tests/lit.py --command>
+python tests/lit.py --shots          # Saved/screens/lit
+```
+
+`tests/lit.py` checks what the Python game's `demo()` checks of the lit mode (the menu row, the switch both
+ways, the sliders' steps and their values kept in the classic look, the reset) and what the lit mode makes: the
+sun, the sky light and the exposure volume (its bias overridden), the sector, panel and thing lights (E1M1: 19
+sector and panel lights, 30 on things), the lit materials on every surface and sprite, a muzzle flash, and after
+the switch to the classic look no light left, the flat materials back and Lumen's methods at 0. It passes on
+this machine (RTX 4060, DirectX 12 SM6, ray tracing tier 1.1) and, but for the screenshots, in an editor without a
+renderer given the same settings. [`docs/screens`](docs/screens) has its shots: `lit-1-game` (the lit look: the
+ceiling lamps light the room, corners fall dark), `lit-2-sliders` (world brightness x3, lights x0.25, +0.5 EV),
+`lit-3-classic` (after the switch: the flat look, as `03-game-firing`) and `lit-4-again`.
+
+The engine's own defaults target DirectX 12 SM5 only, where ray tracing is off ("Ray tracing is disabled. Reason:
+not supported by current RHI"): the lit look needs SM6 as well (`-sm6`, and SM6 among the targeted shader
+formats, which the `-ini:` argument adds).
+
+- **Python's `Rig` and its dict entries** are objects (`LightRig`, `LightEntry` in `records.py`); its lights are
+  keyed by the thing itself where Python keys them by `id(thing)`, and a thing's flicker is seeded by a count of
+  the things lit so far where Python uses `id(thing)` (an arbitrary number in both).
+- **The sky light** is `DoomSkyLight`, an actor whose sky light component has Python's sky distance threshold
+  (15000) on its template: a Blueprint can read that property, not write it.
+- **A billboard's materials** are swapped through its material slots (Python rebuilds each sprite element with
+  the new material), and the exposure volume's members are set with their override flags, which a Blueprint
+  sets with the member.
+
+The glowing panels' light colour (`panel_colour`) is measured from each texture's PNG in Python; a Blueprint
+cannot read a PNG, so `tools/bake.py` measures it the same way and keeps it in the data set's manifest
+(`python tools/bake.py freedoom1 --manifest --no-copy` adds it to an existing bake).
 
 ## Requirements
 
@@ -132,6 +238,26 @@ also fires every weapon once, checks the menu rows, and saves a game, changes it
 level, the marine, every object, the doors and movers and the counters with what was saved. Each step searches
 the editor log for Blueprint script errors. The docstring lists what is adapted or left out, and why.
 
+```powershell
+python tests/net.py                  # a listen server and a client in one Play-In-Editor session (minutes)
+```
+
+The network test checks, on both machines, what the Python README promises: the client builds the level from
+its own copy of the map and its runtime is its game state; the marines stand at different player starts; a
+monster killed on the server dies on the client and the kill count follows; a door opened on the server opens on
+the client (the mover state); a pickup taken disappears on both; the client's remote calls (`to_server_aim`,
+`to_server_fire`) make the server shoot, hurt and kill a monster, the kill is the client's marine's and the
+shot's animation and the ammo reach the client; a client's cheat runs on the server, answers in the client's
+console, and `IDCLEV` is refused to a client; the exit reaches the client, its intermission has a row per marine
+with the kill credited, the server moves on after eight seconds and the client builds E1M2. For deathmatch
+(`?match=deathmatch?fraglimit=2`): the mode reaches the client, no monsters, the marines start at deathmatch
+starts, a frag is counted, put in the frag table and replicated, the dead marine comes back after three seconds
+at a deathmatch start with the pistol and 50 bullets, a suicide costs a frag, and the frag limit ends the level
+on both machines with the frag matrix on the client. Not covered: two processes over a real network (Play-In-
+Editor runs both in one process, through the engine's net driver all the same), input from keys (the remote
+calls are called as the controller's tick calls them), altdeath's item respawn, the time limit, the episode's
+end in a network game, a client joining a game already running, and Nightmare's respawns.
+
 The screens need a renderer, which the test editor does not have:
 
 ```powershell
@@ -162,7 +288,7 @@ python bench/run_cooked.py                                        # the Blueprin
 python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
 ```
 
-- **Function by function.** `bench/benches.json` lists 53 functions, grouped by the kind of work.
+- **Function by function.** `bench/benches.json` lists 58 functions, grouped by the kind of work.
   `Blueprints/doom/bench.py` and `bench/python_bench.py` run the same loop over each one: `count` calls, best
   of three, per call, net of the baseline loop named as its `base`. The second half runs on E1M1 loaded again
   at skill 3 from a seeded generator: the Python side puts the port's generator (`Blueprints/doom/rng.py`) in
@@ -238,6 +364,24 @@ Two fixes came out of the port and went into both games afterwards (the Python g
 powerups' remaining time. [Measured again with them](bench/results/2026-11-20-game-cooked-after-fixes.md), all
 53 checksums still agree and the frame takes 0.752 ms in Python, 7.300 ms in the editor and 1.412 ms cooked
 (the monsters' ticks 0.511, 4.392 and 0.884 ms).
+
+**With the network game and the lit mode** (2026-11-21, [full report](bench/results/2026-11-21-game-cooked.md)):
+five functions of the new parts join the list, 58 in all, and all 58 checksums agree on all three sides. Time per
+call over Python's:
+
+| Function | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python | Cooked / Python |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `geometry.mover_values` (203 moving sectors of E1M1) | 11.5 | 954 | 206 | 83x | 18x |
+| `campaign.intermission_stats` (one marine) | 10.2 | 695 | 150 | 68x | 15x |
+| `lighting.surface_normals` (64 polygons) | 726 | 19,672 | 2,644 | 27x | 3.6x |
+| `lighting.sector_factor` | 0.152 | 4.94 | 1.08 | 32x | 7.1x |
+| `lighting.hash_noise` | 0.072 | 2.30 | 0.47 | 32x | 6.4x |
+
+The whole frame now has the port's network state on both sides (`publish` mirrors the level into the game state
+every frame, `sync` encodes each player state), which the Python figures above already had. It takes 0.815 ms in
+Python, 9.183 ms in the editor and 1.784 ms cooked (11.3x and 2.2x); the game mode's tick alone 0.132, 2.845 and
+0.517 ms, most of the port's increase being `publish`'s `mover_values`, which reads every door, floor and ceiling
+each frame (Python's `publish` costs 0.03 ms). The scene still ends in the same state on all three sides.
 
 The Python side is not a packaged game either: it runs in the editor's executable in `-game` mode. A few of the
 functions run once by the same runner in an uncooked `UnrealEditor-Cmd.exe -game` came out between the editor

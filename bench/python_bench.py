@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import ue
-from doom import animation, campaign, common, console, geometry, specials, visual, world
+from doom import animation, campaign, common, console, geometry, lighting, specials, visual, world
 from doom.common import mode_now, xy
 from doom.game import play
 from doom.mode import DoomHangarMode
@@ -709,14 +709,86 @@ def bench_snapshot(mode: Any, count: int) -> tuple[float, float]:
     return clock() - started, total
 
 
+def bench_mover_values(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    values: list[float] = []
+    started = clock()
+    for i in range(count):
+        values = geometry.mover_values(mode)
+        total += len(values)
+    elapsed = clock() - started
+    for value in values:
+        total += value
+    return elapsed, total
+
+
+def bench_intermission_stats(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    stats: dict[str, Any] = {}
+    started = clock()
+    for i in range(count):
+        stats = campaign.intermission_stats(mode)
+        total += len(stats["rows"])
+    elapsed = clock() - started
+    for row in stats["rows"]:
+        total += row["player"] + row["kills"] + row["items"] + row["secrets"] + row["kills_percent"]
+        total += row["items_percent"] + row["secrets_percent"] + row["frags"]
+        for victims in row["victims"]:
+            total += victims
+    total += stats["time"] + (stats["par"] or 0) + len(stats["map"]) + (1 if stats["frags"] else 0)
+    return elapsed, total
+
+
+def bench_surface_normals(mode: Any, count: int) -> tuple[float, float]:
+    """The normals of the first 64 floor polygons of the map, as one section (fans of triangles)."""
+    vertices: list[Any] = []
+    triangles: list[int] = []
+    for polygon in mode.data["polygons"][:64]:
+        base = len(vertices)
+        for p in polygon["points"]:
+            vertices.append(common.vec(p[0], p[1], mode.sector_floor(polygon["sector"])))
+        for i in range(1, len(polygon["points"]) - 1):
+            triangles.extend((base, base + i, base + i + 1))
+    total = 0.0
+    normals: list[Any] = []
+    started = clock()
+    for i in range(count):
+        normals = lighting.surface_normals(vertices, triangles)
+        total += len(normals)
+    elapsed = clock() - started
+    for n in normals:
+        total += n.x + 2 * n.y + 3 * n.z
+    return elapsed, total
+
+
+SECTOR_SPECIALS = (1, 2, 3, 8, 12, 13, 17)
+
+
+def bench_sector_factor(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += lighting.sector_factor(SECTOR_SPECIALS[i % 7], i * 0.01, (i & 31) * 1.37)
+    return clock() - started, total
+
+
+def bench_hash_noise(mode: Any, count: int) -> tuple[float, float]:
+    total = 0.0
+    started = clock()
+    for i in range(count):
+        total += lighting.hash_noise(i * 0.37)
+    return clock() - started, total
+
+
 PREPARE = {"scene": prepare_scene}
 
 
 # -- whole frames ----------------------------------------------------------------------------------------------
 
-# Parts of the Python game mode's tick that the Blueprint port does not have (the network state): timed on their
-# own, so that the report can show the tick with and without them.
-UNPORTED = ((DoomHangarMode, "publish"), (DoomPlayerState, "sync"))
+# Parts of the Python game mode's tick that the Blueprint port does not have, timed on their own so that the
+# report can show the tick with and without them. The port has them all (the network state's `publish` and `sync`
+# included).
+UNPORTED: tuple[tuple[type, str], ...] = ()
 unported_seconds = [0.0]
 
 
