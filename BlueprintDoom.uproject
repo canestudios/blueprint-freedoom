@@ -7,18 +7,17 @@
     { "Name": "ProceduralMeshComponent", "Enabled": true },
     { "Name": "EnhancedInput", "Enabled": true },
     { "Name": "ACLPlugin", "Enabled": true },
-    { "Name": "JsonBlueprintUtilities", "Enabled": true },
     { "Name": "OnlineSubsystemUtils", "Enabled": true, "PlatformDenyList": [ "Wasm" ] },
     { "Name": "WindowsDeviceProfileSelector", "Enabled": true, "PlatformAllowList": [ "Win64" ] },
     { "Name": "LinuxDeviceProfileSelector", "Enabled": true, "PlatformAllowList": [ "Linux", "LinuxArm64" ] },
     { "Name": "EditorScriptingUtilities", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "ContentBrowserAssetDataSource", "Enabled": true, "TargetAllowList": [ "Editor" ] },
-    { "Name": "Cascade", "Enabled": true, "TargetAllowList": [ "Editor" ] },
+    { "Name": "Cascade", "Enabled": true },
     { "Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": [ "Editor" ] },
-    { "Name": "ModelContextProtocol", "Enabled": true, "TargetAllowList": [ "Editor" ] },
+    { "Name": "ModelContextProtocol", "Enabled": true },
     { "Name": "ToolsetRegistry", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "BlueprintToolsets", "Enabled": true, "TargetAllowList": [ "Editor" ] },
-    { "Name": "EditorToolset", "Enabled": true, "TargetAllowList": [ "Editor" ] }
-  ],
-  "DisableEnginePluginsByDefault": true
+    { "Name": "EditorToolset", "Enabled": true, "TargetAllowList": [ "Editor" ] },
+    { "Name": "Fab", "Enabled": false }
+  ]
 }

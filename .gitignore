@@ -16,3 +16,6 @@ __pycache__/
 /Data/
 *.wad
 *.WAD
+
+# Written by the cook
+/Build/Windows/FileOpenOrder/

@@ -135,6 +135,15 @@ def start(extra: list[str]) -> int:
     )
     for _ in range(600):
         if is_up():
+            # The server answers a moment before the editor's Python toolset is registered.
+            for _ in range(60):
+                try:
+                    Client().python("'ok'")
+                    break
+                except McpError as exc:
+                    if "not found" not in str(exc):
+                        break
+                time.sleep(1)
             print("editor up:", URL)
             return 0
         time.sleep(1)
