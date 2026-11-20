@@ -1,7 +1,7 @@
 """Local Ultimate Doom campaign rules and inventory."""
 
 from doom import dataset
-from doom.data import AmmoPickup, MatchRules, MonsterInfo, MonsterKind, StrList, WeaponInfo
+from doom.data import AmmoPickup, DoomSave, MatchRules, MonsterInfo, MonsterKind, StrList, WeaponInfo
 
 # Episode and skill names are the data set's own menu graphics (lump names); without them, numbers.
 EPISODE_GRAPHICS: list[str] = ["M_EPI1", "M_EPI2", "M_EPI3", "M_EPI4"]
@@ -281,3 +281,53 @@ def next_map(marker: str, secret: bool = False) -> str:
 
 def skill_flag(skill: int) -> int:
     return 1 if skill <= 2 else 2 if skill == 3 else 4
+
+
+# Saves. Python writes a slot as JSON to <save_root>/saves/slot-<n>.json and raises when something is wrong; a
+# Blueprint can write no file of its own (the JSON plugin would keep the project from packaging without C++), so a
+# slot is an engine SaveGame object (data.DoomSave) that the engine stores in Saved/SaveGames, and these functions
+# return what went wrong as text ("" when nothing did) where Python raises.
+
+
+def save_path(folder: str, slot: int) -> str:
+    """The slot's name for SaveGameToSlot ("" for a slot that does not exist)."""
+    if not 0 <= slot <= 5:
+        return ""
+    return folder + "-slot-" + str(slot)
+
+
+def write_save(folder: str, slot: int, state: DoomSave) -> str:
+    """Store a snapshot in a slot. Python writes a temporary file and renames it over the slot's; the engine
+    writes the slot's file in place."""
+    path = save_path(folder, slot)
+    if not path:
+        return "Invalid save slot"
+    state.version = 1
+    if not GameplayStatics.SaveGameToSlot(state, path, 0):
+        return "could not write " + path
+    return ""
+
+
+def read_save(folder: str, slot: int, source_sha256: str) -> tuple[DoomSave, str]:
+    """The snapshot in a slot, refused when it was made for other game data, a map or a skill that does not
+    exist."""
+    path = save_path(folder, slot)
+    if not path:
+        return None, "Invalid save slot"
+    if not GameplayStatics.DoesSaveGameExist(path, 0):
+        return None, "no save in " + path  # Python's is the OSError of the missing file
+    state = cast(DoomSave, GameplayStatics.LoadGameFromSlot(path, 0))
+    if state is None:
+        return None, "Invalid save data: expected an object"
+    if state.version != 1 or state.source_sha256 != source_sha256:
+        return None, "Save belongs to another game data version"
+    # Python's list of the maps is a comprehension with two `for`s.
+    maps: list[str] = []
+    for e in range(1, 5):
+        for m in range(1, 10):
+            maps.append(f"E{e}M{m}")
+    if state.map not in maps:
+        return None, "Invalid saved map"
+    if state.skill not in range(1, 6):
+        return None, "Invalid saved difficulty"
+    return state, ""

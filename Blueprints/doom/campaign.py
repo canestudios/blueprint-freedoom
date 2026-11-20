@@ -1,11 +1,719 @@
-"""Campaign flow: level changes, the animated and switch textures."""
+"""Campaign flow: level changes, menus, saves, the animated and switch textures.
 
-from doom.data import AnimatedMaterial, Inventory
+The Python game reads the player's inventory through the game mode, which forwards each field to the
+DoomPlayerState of the player at this machine (level.PLAYER_FIELDS); here the functions take or look up that
+player state (`mode.primary()`).
+"""
+
+from doom import dataset, geometry, lighting, rng
+from doom.common import KEYS, SCALE
+from doom.data import AnimatedMaterial, CeilingState, DoomSave, DoorState, Inventory, MoverState, SavedThing
+from doom.hud import DoomHUD
 from doom.level import LevelRuntime
 from doom.mode import DoomHangarMode
+from doom.monsters import DoomDemon
 from doom.player import DoomController
-from doom.rules import AMMO_MAX, ANIMATIONS, map_heading, music_name, next_map
+from doom.projectiles import DoomProjectile
+from doom.rules import (
+    AMMO_MAX,
+    ANIMATIONS,
+    EPISODE_GRAPHICS,
+    MONSTERS,
+    SKILL_GRAPHICS,
+    WEAPONS,
+    map_heading,
+    next_map,
+    read_save,
+    save_path,
+    write_save,
+)
 from doom.state import DoomPlayerState
+from doom.world import DoomBarrel, DoomEffect, DoomSprite
+
+
+def freeze(pawn: Actor, moving: bool, flying: bool) -> None:
+    """Stop a character where it stands, or let it move again."""
+    character = cast(Character, pawn)
+    if character is None:
+        return
+    movement = as_(CharacterMovementComponent, character.CharacterMovement)
+    if not moving:
+        MovementComponent.StopMovementImmediately(movement)
+        CharacterMovementComponent.SetMovementMode(movement, EMovementMode.MOVE_None)
+    else:
+        CharacterMovementComponent.SetMovementMode(
+            movement, EMovementMode.MOVE_Flying if flying else EMovementMode.MOVE_Walking
+        )
+
+
+def enter_menu(mode: DoomHangarMode, screen: str = "main") -> None:
+    mode.menu = screen
+    mode.menu_row = 1 if screen == "save" else 0
+    if mode.networked:
+        return  # a network game cannot be paused
+    freeze(GameplayStatics.GetPlayerPawn(PlayerIndex=0), False, False)
+    for enemy in mode.enemies:
+        if valid(enemy):
+            freeze(enemy, False, False)
+
+
+def leave_menu(mode: DoomHangarMode) -> None:
+    mode.menu = ""
+    if mode.networked:
+        return
+    primary = mode.primary()
+    if primary is not None and not primary.dead:
+        freeze(GameplayStatics.GetPlayerPawn(PlayerIndex=0), True, False)
+    for enemy in mode.enemies:
+        if valid(enemy) and not enemy.dead:
+            freeze(enemy, True, enemy.type_id in (3005, 3006))
+
+
+def load_level(mode: DoomHangarMode, marker: str, skill: int, carry: Inventory = Inventory()) -> None:
+    """Start a map. `carry` is the single player's inventory (its `kept` flag false for a fresh start, Python's
+    None). The co-op inventories (Python's `players`) belong to the network game, which is not ported yet."""
+    if marker not in mode.maps or skill < 1 or skill > 5:
+        return
+    mode.music.stop()
+    mode.clear_level()
+    mode.marker = marker
+    mode.skill = skill
+    mode.level_serial += 1
+    mode.load_data(marker)
+    mode.build()
+    mode.restart()
+    if carry.kept:
+        primary = mode.primary()
+        if primary is not None:
+            apply_inventory(primary, carry)
+    mode.menu = ""
+    mode.started = True
+    mode.finished_episode = False
+    mode.secret_exit = False
+    mode.notice = map_heading(marker).upper()
+    mode.notice_timer = 3.0
+
+
+def inventory(ps: DoomPlayerState) -> Inventory:
+    """What a marine carries, as a value that outlives the level."""
+    powers: list[float] = []
+    for index in range(4):
+        powers.append(ps.power(index))
+    return Inventory(
+        True, ps.god_mode, ps.health, ps.armor, ps.bullets, ps.shells, ps.rockets, ps.cells, ps.weapon,
+        ps.backpack, ps.berserk, ps.armor_type, ps.all_map, list(ps.weapons), powers,
+    )
+
+
+def apply_inventory(ps: DoomPlayerState, state: Inventory) -> None:
+    ps.god_mode = state.god_mode
+    ps.health = state.health
+    ps.armor = state.armor
+    ps.bullets = state.bullets
+    ps.shells = state.shells
+    ps.rockets = state.rockets
+    ps.cells = state.cells
+    ps.weapon = state.weapon
+    ps.backpack = state.backpack
+    ps.berserk = state.berserk
+    ps.armor_type = state.armor_type
+    ps.all_map = state.all_map
+    for index, seconds in enumerate(state.powers):
+        ps.set_power(index, seconds)
+    ps.weapons.clear()
+    for weapon in state.weapons:
+        ps.weapons.add(weapon)
+
+
+# `carry_over` (what a co-op marine takes to the next map), `next_episode` and `intermission_stats` belong to the
+# network game, which is not ported yet.
+
+
+def ending_music(marker: str) -> str:
+    return "D_VICTOR.mid" if marker[1] in "12" else "D_BUNNY.mid"
+
+
+def finish_level(mode: DoomHangarMode, secret: bool = False) -> None:
+    if mode.won:
+        return
+    mode.won = True
+    mode.secret_exit = secret
+    mode.music.play("D_INTER.mid")
+    for player in mode.marines():
+        MovementComponent.StopMovementImmediately(as_(CharacterMovementComponent, player.CharacterMovement))
+
+
+def advance(mode: DoomHangarMode) -> None:
+    """The next map after an exit (the network game's way to move everyone on is not ported yet)."""
+    marker = next_map(mode.marker, mode.secret_exit)
+    if marker == "":
+        mode.finished_episode = True
+        mode.music.play(ending_music(mode.marker))
+        mode.menu = "ending"
+        return
+    primary = mode.primary()
+    carried = Inventory()
+    if primary is not None:
+        carried = inventory(primary)
+    load_level(mode, marker, mode.skill, carried)
+    save_game(mode, 0)
+
+
+def secret_total(mode: LevelRuntime) -> int:
+    return int(sum(sector.special == 9 for sector in mode.data.sectors))
+
+
+# -- saves -----------------------------------------------------------------------------------------------------
+# Python's `finite` (None for an infinite float, no `actor` in a dict) and `tuples` (lists back into tuples) make
+# the state fit JSON and come back from it; a SaveGame keeps floats and arrays as they are and the state structs
+# hold no actor, so they have nothing to do here.
+
+
+def thing_id(obj: Actor) -> int:
+    """`getattr(obj, "thing_id", -1)`: the map thing an object was spawned for (-1: none)."""
+    demon = cast(DoomDemon, obj)
+    if demon is not None:
+        return demon.thing_id
+    sprite = cast(DoomSprite, obj)
+    if sprite is not None:
+        return sprite.thing_id
+    barrel = cast(DoomBarrel, obj)
+    if barrel is not None:
+        return barrel.thing_id
+    return -1
+
+
+def object_fields(obj: Actor) -> SavedThing:
+    """The fields of Python's list that `obj` has (Python reads them by name, with `hasattr` and `getattr`)."""
+    saved = SavedThing()
+    demon = cast(DoomDemon, obj)
+    if demon is not None:
+        saved.prefix = demon.prefix
+        saved.health = demon.health
+        saved.dead = demon.dead
+        saved.awake = demon.awake
+        saved.clock = demon.clock
+        saved.frame = demon.frame
+        saved.anim = demon.anim
+        saved.anim_time = demon.anim_time
+        saved.fired = demon.fired
+        saved.action_event = demon.action_event
+        saved.facing = demon.facing
+        saved.charge_time = demon.charge_time
+        saved.charge_direction = demon.charge_direction
+        saved.spawn_x = demon.spawn_x
+        saved.spawn_y = demon.spawn_y
+        saved.spawn_z = demon.spawn_z
+        saved.spawn_health = demon.spawn_health
+        saved.type_id = demon.type_id
+    barrel = cast(DoomBarrel, obj)
+    if barrel is not None:
+        saved.health = barrel.health
+        saved.clock = barrel.clock
+        saved.key = barrel.key
+        saved.exploded = barrel.exploded
+    sprite = cast(DoomSprite, obj)
+    if sprite is not None:
+        saved.kind = sprite.kind
+        saved.key = sprite.key
+        saved.taken = sprite.taken
+        saved.dropped = sprite.dropped
+    projectile = cast(DoomProjectile, obj)
+    if projectile is not None:
+        saved.age = projectile.age
+        saved.dx = projectile.dx
+        saved.dy = projectile.dy
+        saved.dz = projectile.dz
+        saved.speed = projectile.speed
+        saved.damage = projectile.damage
+        saved.radius = projectile.radius
+        saved.weapon = projectile.weapon
+        saved.friendly = projectile.friendly
+        saved.stage = projectile.stage
+        saved.family = projectile.family
+        saved.sprayed = projectile.sprayed
+    return saved
+
+
+def set_object_fields(obj: Actor, saved: SavedThing) -> None:
+    """Give `obj` the saved fields of its kind (Python sets each saved field by name with `setattr`)."""
+    demon = cast(DoomDemon, obj)
+    if demon is not None:
+        demon.prefix = saved.prefix
+        demon.health = saved.health
+        demon.dead = saved.dead
+        demon.awake = saved.awake
+        demon.clock = saved.clock
+        demon.frame = saved.frame
+        demon.anim = saved.anim
+        demon.anim_time = saved.anim_time
+        demon.fired = saved.fired
+        demon.action_event = saved.action_event
+        demon.facing = saved.facing
+        demon.charge_time = saved.charge_time
+        demon.charge_direction = saved.charge_direction
+        demon.spawn_x = saved.spawn_x
+        demon.spawn_y = saved.spawn_y
+        demon.spawn_z = saved.spawn_z
+        demon.spawn_health = saved.spawn_health
+        demon.type_id = saved.type_id
+    barrel = cast(DoomBarrel, obj)
+    if barrel is not None:
+        barrel.health = saved.health
+        barrel.clock = saved.clock
+        barrel.key = saved.key
+        barrel.exploded = saved.exploded
+    sprite = cast(DoomSprite, obj)
+    if sprite is not None:
+        sprite.kind = saved.kind
+        sprite.key = saved.key
+        sprite.taken = saved.taken
+        sprite.dropped = saved.dropped
+    projectile = cast(DoomProjectile, obj)
+    if projectile is not None:
+        projectile.age = saved.age
+        projectile.dx = saved.dx
+        projectile.dy = saved.dy
+        projectile.dz = saved.dz
+        projectile.speed = saved.speed
+        projectile.damage = saved.damage
+        projectile.radius = saved.radius
+        projectile.weapon = saved.weapon
+        projectile.friendly = saved.friendly
+        projectile.stage = saved.stage
+        projectile.family = saved.family
+        projectile.sprayed = saved.sprayed
+        projectile.configured = True  # Python's projectile flies once it has these fields; the port's waits for this
+
+
+def snapshot(mode: DoomHangarMode) -> DoomSave:
+    player = GameplayStatics.GetPlayerPawn(PlayerIndex=0)
+    controller = GameplayStatics.GetPlayerController(PlayerIndex=0)
+    ps = mode.primary()
+    state = cast(DoomSave, GameplayStatics.CreateSaveGameObject(DoomSave))
+    for obj in mode.objects:
+        if not valid(obj):
+            continue
+        if isinstance(obj, DoomEffect):
+            continue  # Transient decorations do not participate in saved gameplay state.
+        role = "enemy" if isinstance(obj, DoomDemon) else "barrel" if isinstance(obj, DoomBarrel) else "item"
+        # Python's "fireball" (DoomFireball) is never spawned by the game, and is not ported.
+        if isinstance(obj, DoomProjectile):
+            role = "projectile"
+        # Python's projectile keeps its shooter as the engine's owner of the actor; the port's as `shooter`.
+        owner = Actor.GetOwner(obj)
+        projectile = cast(DoomProjectile, obj)
+        if projectile is not None:
+            owner = projectile.shooter
+        saved = object_fields(obj)
+        saved.role = role
+        saved.id = thing_id(obj)
+        saved.position = Actor.K2_GetActorLocation(obj)
+        saved.hidden = as_(bool, obj.bHidden)
+        saved.owner_id = thing_id(owner) if owner is not None else -1
+        state.objects.append(saved)
+    state.source_sha256 = mode.data.source_sha256
+    state.map = mode.marker
+    state.skill = mode.skill
+    state.inventory = inventory(ps)
+    # Python sorts the sets (keys, secrets, triggered, switches) for a stable file; a list of them keeps the same.
+    state.keys = list(ps.keys)
+    state.key_kinds = ps.key_kinds
+    state.player = Actor.K2_GetActorLocation(player)
+    state.rotation = Controller.GetControlRotation(controller)
+    state.elapsed = mode.elapsed
+    state.cooldown = ps.cooldown
+    state.weapon_action = ps.weapon_action
+    state.weapon_clock = ps.weapon_clock
+    state.weapon_event = ps.weapon_event
+    state.flash_variant = ps.flash_variant
+    state.pickup_flash = ps.pickup_flash
+    state.berserk_flash = ps.berserk_flash
+    state.kills = mode.kills
+    state.item_count = mode.item_count
+    state.secrets = list(mode.secrets)
+    state.triggered = list(mode.triggered)
+    state.switches = list(mode.switches)
+    state.switch_timers = mode.switch_timers
+    state.won = mode.won
+    state.secret_exit = mode.secret_exit
+    state.dead = ps.dead
+    for index, door in mode.doors.items():
+        state.doors[index] = DoorState(
+            door.height, door.target, door.opened, door.timer, door.closed, door.speed, door.reopen, door.stays
+        )
+    for index, mover in mode.movers.items():
+        state.movers[index] = MoverState(
+            mover.kind, mover.speed, mover.target, mover.offset, mover.goal, mover.wait, mover.active, mover.high
+        )
+    for index, ceiling in mode.ceilings.items():
+        state.ceilings[index] = CeilingState(
+            ceiling.offset, ceiling.goal, ceiling.speed, ceiling.active, ceiling.low, ceiling.high, ceiling.cycle,
+            ceiling.crush, ceiling.slows, ceiling.base_speed,
+        )
+    state.random_state = rng._state
+    return state
+
+
+def save_game(mode: DoomHangarMode, slot: int) -> bool:
+    if mode.networked:
+        mode.notice = "SAVING IS SINGLE-PLAYER ONLY"
+        mode.notice_timer = 3.0
+        return False
+    primary = mode.primary()
+    if not mode.started or (primary is not None and primary.dead):
+        mode.notice = "START A GAME BEFORE SAVING"
+        mode.notice_timer = 3.0
+        return False
+    error = write_save(dataset.save_root(), slot, snapshot(mode))
+    if error:
+        mode.notice = f"SAVE FAILED: {error}"
+        mode.notice_timer = 4.0
+        return False
+    mode.notice = f"SAVED SLOT {slot}"
+    mode.notice_timer = 2.0
+    return True
+
+
+def load_game(mode: DoomHangarMode, slot: int) -> bool:
+    if mode.networked:
+        mode.notice = "LOADING IS SINGLE-PLAYER ONLY"
+        mode.notice_timer = 3.0
+        return False
+    state, error = read_save(dataset.save_root(), slot, mode.data.source_sha256)
+    if error:
+        mode.notice = f"LOAD FAILED: {error}"
+        mode.notice_timer = 4.0
+        return False
+    load_level(mode, state.map, state.skill)
+    ps = mode.primary()
+    apply_inventory(ps, state.inventory)
+    ps.keys = set(state.keys)
+    ps.key_kinds = state.key_kinds
+    ps.weapon_action = state.weapon_action
+    ps.weapon_clock = state.weapon_clock
+    ps.weapon_event = state.weapon_event
+    ps.flash_variant = state.flash_variant
+    ps.pickup_flash = state.pickup_flash
+    ps.berserk_flash = state.berserk_flash
+    mode.elapsed = state.elapsed
+    ps.cooldown = state.cooldown
+    mode.kills = state.kills
+    mode.item_count = state.item_count
+    mode.won = state.won
+    mode.secret_exit = state.secret_exit
+    ps.dead = state.dead
+    mode.secrets, mode.triggered = set(state.secrets), set(state.triggered)
+    mode.switch_timers = state.switch_timers
+    for i in state.switches:
+        set_switch(mode, i, False)
+    # Python updates the doors, movers and ceilings in one loop, by the collection's name.
+    for index, saved_door in state.doors.items():
+        door = mode.doors[index]
+        door.height = saved_door.height
+        door.target = saved_door.target
+        door.opened = saved_door.opened
+        door.timer = saved_door.timer
+        door.closed = saved_door.closed
+        door.speed = saved_door.speed
+        door.reopen = saved_door.reopen
+        door.stays = saved_door.stays
+        if door.actor:
+            Actor.K2_SetActorLocation(door.actor, KismetMathLibrary.MakeVector(0.0, 0.0, door.height * SCALE), False, True)
+    for index, saved_mover in state.movers.items():
+        mover = mode.movers[index]
+        mover.kind = saved_mover.kind
+        mover.speed = saved_mover.speed
+        mover.target = saved_mover.target
+        mover.offset = saved_mover.offset
+        mover.goal = saved_mover.goal
+        mover.wait = saved_mover.wait
+        mover.active = saved_mover.active
+        mover.high = saved_mover.high
+        if mover.actor:
+            Actor.K2_SetActorLocation(mover.actor, KismetMathLibrary.MakeVector(0.0, 0.0, mover.offset * SCALE), False, True)
+    for index, saved_ceiling in state.ceilings.items():
+        ceiling = mode.ceilings[index]
+        ceiling.offset = saved_ceiling.offset
+        ceiling.goal = saved_ceiling.goal
+        ceiling.speed = saved_ceiling.speed
+        ceiling.active = saved_ceiling.active
+        ceiling.low = saved_ceiling.low
+        ceiling.high = saved_ceiling.high
+        ceiling.cycle = saved_ceiling.cycle
+        ceiling.crush = saved_ceiling.crush
+        ceiling.slows = saved_ceiling.slows
+        ceiling.base_speed = saved_ceiling.base_speed
+        if ceiling.actor:
+            Actor.K2_SetActorLocation(
+                ceiling.actor, KismetMathLibrary.MakeVector(0.0, 0.0, ceiling.offset * SCALE), False, True
+            )
+    existing: dict[int, Actor] = {thing_id(obj): obj for obj in mode.objects if thing_id(obj) >= 0}
+    retained: list[Actor] = []
+    for saved in state.objects:
+        obj: Actor = None
+        if saved.id >= 0 and saved.id in existing:
+            obj = existing[saved.id]
+            existing.pop(saved.id)
+        if obj is None:
+            if saved.role == "enemy":
+                obj = spawn(DoomDemon, saved.position)
+            elif saved.role == "barrel":
+                obj = spawn(DoomBarrel, saved.position)
+            elif saved.role == "projectile":
+                obj = spawn(DoomProjectile, saved.position)
+            else:
+                obj = spawn(DoomSprite, saved.position)
+        demon = cast(DoomDemon, obj)
+        sprite = cast(DoomSprite, obj)
+        barrel = cast(DoomBarrel, obj)
+        if demon is not None:
+            demon.thing_id = saved.id
+        elif sprite is not None:
+            sprite.thing_id = saved.id
+        elif barrel is not None:
+            barrel.thing_id = saved.id
+        Actor.K2_SetActorLocation(obj, saved.position, False, True)
+        set_object_fields(obj, saved)
+        if demon is not None:
+            demon.attack_sound = MONSTERS[demon.type_id].attack_sound
+            demon.frame = ""
+            demon.image(saved.frame if saved.frame else demon.prefix + "A1")
+            if demon.dead:
+                CharacterMovementComponent.SetMovementMode(
+                    as_(CharacterMovementComponent, demon.CharacterMovement), EMovementMode.MOVE_None
+                )
+                PrimitiveComponent.SetCollisionEnabled(demon.CapsuleComponent, ECollisionEnabled.NoCollision)
+        else:
+            if sprite is not None:
+                sprite.key = ""
+                sprite.image(saved.key if saved.key else "BAR1A0")
+            elif barrel is not None:
+                barrel.key = ""
+                barrel.image(saved.key if saved.key else "BAR1A0")
+            Actor.SetActorHiddenInGame(obj, saved.hidden)
+            if barrel is not None and barrel.exploded:
+                PrimitiveComponent.SetCollisionEnabled(barrel.body, ECollisionEnabled.NoCollision)
+        retained.append(obj)
+    for obj in existing.values():
+        Actor.K2_DestroyActor(obj)
+    mode.objects = retained
+    mode.enemies = [cast(DoomDemon, obj) for obj in retained if isinstance(obj, DoomDemon)]
+    by_id: dict[int, Actor] = {thing_id(obj): obj for obj in retained if thing_id(obj) >= 0}
+    # Python walks the objects and their saved states together (zip).
+    for i, obj in enumerate(retained):
+        saved = state.objects[i]
+        projectile = cast(DoomProjectile, obj)
+        if projectile is not None and not projectile.friendly:
+            projectile.shooter = by_id.get(saved.owner_id)
+    player = GameplayStatics.GetPlayerPawn(PlayerIndex=0)
+    controller = cast(DoomController, GameplayStatics.GetPlayerController(PlayerIndex=0))
+    Actor.K2_SetActorLocation(player, state.player, False, True)
+    MovementComponent.StopMovementImmediately(as_(CharacterMovementComponent, cast(Character, player).CharacterMovement))
+    Controller.SetControlRotation(controller, state.rotation)
+    controller.yaw = state.rotation.yaw
+    ps.has_last_xy = False  # Python's `mode.last_xy = None`
+    rng._state = state.random_state
+    mode.notice = f"LOADED SLOT {slot}"
+    mode.notice_timer = 2.0
+    geometry.refresh(mode, False, [])
+    return True
+
+
+def slot_label(slot: int) -> str:
+    """A save slot's row of the menu: its map, skill and time (Python reads the slot's JSON file)."""
+    path = save_path(dataset.save_root(), slot)
+    if not path or not GameplayStatics.DoesSaveGameExist(path, 0):
+        return f"{slot}: EMPTY"
+    state = cast(DoomSave, GameplayStatics.LoadGameFromSlot(path, 0))
+    if state is None:
+        return f"{slot}: EMPTY"
+    return f"{slot}: {state.map} / SKILL {state.skill} / {int(state.elapsed)}s"
+
+
+# -- menus -----------------------------------------------------------------------------------------------------
+
+
+def setup_graphics(mode: DoomHangarMode) -> dict[int, str]:
+    """Setup-menu rows whose choice shows as the data set's menu graphic: row index -> lump name."""
+    choices: dict[int, str] = {
+        0: EPISODE_GRAPHICS[mode.selected_episode - 1], 2: SKILL_GRAPHICS[mode.selected_skill - 1]
+    }
+    return {row: lump for row, lump in choices.items() if lump in mode.data.sprites}
+
+
+def draw_graphic(hud: DoomHUD, mode: DoomHangarMode, lump: str, x: float, y: float, scale: float) -> None:
+    """A menu graphic at its own proportions, `scale` times its size in the 320-wide original."""
+    info = mode.data.sprites[lump]
+    width, height = info.width, info.height
+    hud.image(mode, lump, x, y, width * scale, height * scale)
+
+
+def menu_rows(mode: DoomHangarMode) -> list[str]:
+    if mode.menu == "setup":
+        e, m = mode.selected_episode, mode.selected_map
+        return [
+            f"EPISODE: {e}",
+            f"MAP: {map_heading(f'E{e}M{m}')}",
+            f"DIFFICULTY: {mode.selected_skill}",
+            "START GAME",
+        ]
+    if mode.menu in ("save", "load"):
+        return [slot_label(i) for i in range(6)]
+    rows: list[str] = ["RESUME"] if mode.networked else ["NEW GAME / SELECT MAP", "LOAD GAME", "SAVE GAME", "RESUME"]
+    if lighting.supported():
+        rows.append("LIGHTING: " + ("LIT" if lighting.active() else "CLASSIC"))
+        rows.extend(lighting.slider_rows())
+    return [*rows, "QUIT"]
+
+
+def pressed(controller: DoomController, key: str) -> bool:
+    """Whether a key of KEYS went down this frame (a function nested in `menu_input` in Python)."""
+    return PlayerController.WasInputKeyJustPressed(controller, KEYS[key])
+
+
+def menu_input(mode: DoomHangarMode, controller: DoomController) -> None:
+    if mode.menu == "ending":
+        if pressed(controller, "Enter") or pressed(controller, "Escape"):
+            enter_menu(mode)
+        return
+    rows = menu_rows(mode)
+    if pressed(controller, "Up") or pressed(controller, "W"):
+        mode.menu_row = (mode.menu_row - 1) % len(rows)
+    if pressed(controller, "Down") or pressed(controller, "S"):
+        mode.menu_row = (mode.menu_row + 1) % len(rows)
+    delta = int(pressed(controller, "Right") or pressed(controller, "D")) - int(
+        pressed(controller, "Left") or pressed(controller, "A")
+    )
+    if mode.menu == "setup" and delta and mode.menu_row < 3:
+        # Python picks the field and its limit by the row and sets it by name (setattr).
+        if mode.menu_row == 0:
+            mode.selected_episode = (mode.selected_episode - 1 + delta) % 4 + 1
+        elif mode.menu_row == 1:
+            mode.selected_map = (mode.selected_map - 1 + delta) % 9 + 1
+        else:
+            mode.selected_skill = (mode.selected_skill - 1 + delta) % 5 + 1
+    row = rows[mode.menu_row]
+    if mode.menu == "main" and delta and row.startswith("LIGHTING"):
+        lighting.toggle(mode)
+        return
+    slider = lighting.slider_key(row) if mode.menu == "main" else ""
+    if bool(slider) and delta:
+        lighting.adjust(mode, slider, delta)
+        return
+    if pressed(controller, "Escape"):
+        if mode.menu != "main":
+            enter_menu(mode)
+        elif mode.started:
+            leave_menu(mode)
+        return
+    if not pressed(controller, "Enter"):
+        return
+    if mode.networked and mode.menu == "main":
+        if row == "RESUME":
+            leave_menu(mode)
+        elif row.startswith("LIGHTING"):
+            lighting.toggle(mode)
+        elif bool(slider) or row == lighting.RESET_ROW:
+            lighting.reset(mode, slider)
+        else:
+            KismetSystemLibrary.ExecuteConsoleCommand(Command="quit")
+        return
+    if mode.menu == "setup":
+        if mode.menu_row == 3:
+            load_level(mode, f"E{mode.selected_episode}M{mode.selected_map}", mode.selected_skill)
+            save_game(mode, 0)
+    elif mode.menu == "save":
+        if mode.menu_row != 0 and save_game(mode, mode.menu_row):
+            leave_menu(mode)
+    elif mode.menu == "load":
+        load_game(mode, mode.menu_row)
+    elif mode.menu_row == 0:
+        enter_menu(mode, "setup")
+    elif mode.menu_row == 1:
+        enter_menu(mode, "load")
+    elif mode.menu_row == 2:
+        enter_menu(mode, "save")
+    elif mode.menu_row == 3:
+        if mode.started:
+            leave_menu(mode)
+    elif row.startswith("LIGHTING"):
+        lighting.toggle(mode)
+    elif bool(slider) or row == lighting.RESET_ROW:
+        lighting.reset(mode, slider)  # Enter on a slider resets it, on the last row all of them
+    else:
+        mode.music.stop()
+        KismetSystemLibrary.ExecuteConsoleCommand(Command="quit")
+
+
+def draw_menu(hud: DoomHUD, mode: DoomHangarMode, width: int, height: int) -> None:
+    HUD.DrawRect(hud, KismetMathLibrary.MakeColor(0.04, 0.01, 0.01, 1.0), 0.0, 0.0, float(width), float(height))
+    scale = min(width / 800, height / 600)
+    x, y = width * 0.12, height * 0.25
+    red, white = KismetMathLibrary.MakeColor(0.85, 0.15, 0.08, 1.0), KismetMathLibrary.MakeColor(1.0, 1.0, 1.0, 1.0)
+    # Use the original title art, with the menu below it; the game data remains local.
+    if "M_DOOM" in mode.data.sprites:
+        hud.image(mode, "M_DOOM", width / 2 - 140 * scale, 22 * scale, 280 * scale, 120 * scale)
+    else:
+        HUD.DrawText(hud, "ULTIMATE DOOM", red, x, 40 * scale, Scale=3 * scale)
+    if mode.menu == "ending":
+        HUD.DrawText(hud, f"EPISODE {mode.marker[1]} COMPLETE", red, x, y, Scale=2 * scale)
+        lump = EPISODE_GRAPHICS[int(mode.marker[1]) - 1]
+        if lump in mode.data.sprites:
+            draw_graphic(hud, mode, lump, x, y + 55 * scale, 2 * scale)
+        HUD.DrawText(hud, "ENTER: RETURN TO MENU", white, x, y + 150 * scale, Scale=scale)
+        return
+    rows = menu_rows(mode)
+    step, text = (48, 1.5) if len(rows) <= 6 else (34, 1.15)  # the lighting sliders add rows
+    graphics: dict[int, str] = setup_graphics(mode) if mode.menu == "setup" else {}
+    for i, row in enumerate(rows):
+        colour = red if i == mode.menu_row else white
+        if i in graphics:
+            row = row.split(":")[0] + ":"
+            draw_graphic(hud, mode, graphics[i], x + 150 * scale, y + i * step * scale - 2 * scale, 1.6 * scale)
+        HUD.DrawText(hud, ("> " if i == mode.menu_row else "  ") + row, colour, x, y + i * step * scale,
+                     Scale=text * scale)
+        slider = lighting.slider_key(row) if mode.menu == "main" else ""
+        if bool(slider):
+            draw_thermometer(hud, mode, slider, x + 330 * scale, y + i * step * scale, scale, colour)
+    HUD.DrawText(hud, "ARROWS: SELECT / CHANGE    ENTER: CONFIRM    ESC: BACK", white, x, height - 95 * scale,
+                 Scale=scale)
+    HUD.DrawText(hud, "IN GAME: ESC MENU   F5 QUICKSAVE   F9 QUICKLOAD   1-7 WEAPONS", white, x,
+                 height - 65 * scale, Scale=scale)
+    if mode.notice_timer > 0:
+        HUD.DrawText(hud, mode.notice, white, x, height - 35 * scale, Scale=scale)
+
+
+def draw_thermometer(
+    hud: DoomHUD, mode: DoomHangarMode, key: str, x: float, y: float, scale: float, colour: LinearColor
+) -> None:
+    """Doom's options-menu slider (M_THERM* graphics, a plain bar without them)."""
+    index, count = lighting.slider_position(key)
+    parts: list[str] = ["M_THERML", "M_THERMM", "M_THERMR", "M_THERMO"]
+    if all(p in mode.data.sprites for p in parts):
+        cell, height = 8 * 2 * scale, mode.data.sprites["M_THERML"].height * 2 * scale
+        hud.image(mode, "M_THERML", x, y, cell, height)
+        for i in range(8):
+            hud.image(mode, "M_THERMM", x + cell * (i + 1), y, cell, height)
+        hud.image(mode, "M_THERMR", x + cell * 9, y, cell, height)
+        knob = cell * (1 + 8 * index / (count - 1))
+        hud.image(mode, "M_THERMO", x + knob, y, cell, height)
+        end = x + cell * 10
+    else:
+        length, end = 160 * scale, x + 160 * scale
+        HUD.DrawRect(hud, KismetMathLibrary.MakeColor(0.25, 0.25, 0.25, 1.0), x, y + 8 * scale, length, 6 * scale)
+        HUD.DrawRect(hud, colour, x + (length - 8 * scale) * index / (count - 1), y, 8 * scale, 22 * scale)
+    HUD.DrawText(hud, lighting.slider_text(key), colour, end + 12 * scale, y, Scale=scale)
+
+
+def current_ammo(ps: DoomPlayerState) -> int:
+    """The ammo of the weapon in hand (Python reads it through the mode, which forwards to the player state)."""
+    ammo = WEAPONS[ps.weapon].ammo
+    return ps.ammo(ammo) if ammo else 0
+
+
+def ammo_limit(backpack: bool, ammo: str) -> int:
+    return AMMO_MAX[ammo] * (2 if backpack else 1)
 
 
 def register_animation(mode: LevelRuntime, material: MaterialInstanceDynamic, key: str) -> None:
@@ -56,143 +764,3 @@ def tick_materials(mode: LevelRuntime, dt: float, local: bool = False) -> None:
                 )
             mode.switch_timers.pop(index)
             mode.switches.discard(index)
-
-
-def ammo_limit(backpack: bool, ammo: str) -> int:
-    return AMMO_MAX[ammo] * (2 if backpack else 1)
-
-
-def freeze(pawn: Actor, moving: bool, flying: bool) -> None:
-    """Stop a character where it stands, or let it move again."""
-    character = cast(Character, pawn)
-    if character is None:
-        return
-    movement = as_(CharacterMovementComponent, character.CharacterMovement)
-    if not moving:
-        MovementComponent.StopMovementImmediately(movement)
-        CharacterMovementComponent.SetMovementMode(movement, EMovementMode.MOVE_None)
-    else:
-        CharacterMovementComponent.SetMovementMode(
-            movement, EMovementMode.MOVE_Flying if flying else EMovementMode.MOVE_Walking
-        )
-
-
-def enter_menu(mode: DoomHangarMode, screen: str = "main") -> None:
-    mode.menu = screen
-    mode.menu_row = 1 if screen == "save" else 0
-    if mode.networked:
-        return  # a network game cannot be paused
-    freeze(GameplayStatics.GetPlayerPawn(PlayerIndex=0), False, False)
-    for enemy in mode.enemies:
-        if valid(enemy):
-            freeze(enemy, False, False)
-
-
-def leave_menu(mode: DoomHangarMode) -> None:
-    mode.menu = ""
-    if mode.networked:
-        return
-    primary = mode.primary()
-    if primary is not None and not primary.dead:
-        freeze(GameplayStatics.GetPlayerPawn(PlayerIndex=0), True, False)
-    for enemy in mode.enemies:
-        if valid(enemy) and not enemy.dead:
-            freeze(enemy, True, enemy.type_id in (3005, 3006))
-
-
-def inventory(ps: DoomPlayerState) -> Inventory:
-    """What a marine carries, as a value that outlives the level."""
-    powers: list[float] = []
-    for index in range(4):
-        powers.append(ps.power(index))
-    return Inventory(
-        True, ps.god_mode, ps.health, ps.armor, ps.bullets, ps.shells, ps.rockets, ps.cells, ps.weapon,
-        ps.backpack, ps.berserk, ps.armor_type, ps.all_map, list(ps.weapons), powers,
-    )
-
-
-def apply_inventory(ps: DoomPlayerState, state: Inventory) -> None:
-    ps.god_mode = state.god_mode
-    ps.health = state.health
-    ps.armor = state.armor
-    ps.bullets = state.bullets
-    ps.shells = state.shells
-    ps.rockets = state.rockets
-    ps.cells = state.cells
-    ps.weapon = state.weapon
-    ps.backpack = state.backpack
-    ps.berserk = state.berserk
-    ps.armor_type = state.armor_type
-    ps.all_map = state.all_map
-    for index, seconds in enumerate(state.powers):
-        ps.set_power(index, seconds)
-    ps.weapons.clear()
-    for weapon in state.weapons:
-        ps.weapons.add(weapon)
-
-
-def load_level(mode: DoomHangarMode, marker: str, skill: int, carry: Inventory) -> None:
-    """Start a map. `carry` is the single player's inventory (its `kept` flag false for a fresh start)."""
-    if marker not in mode.maps or skill < 1 or skill > 5:
-        return
-    mode.music.stop()
-    mode.clear_level()
-    mode.marker = marker
-    mode.skill = skill
-    mode.level_serial += 1
-    mode.load_data(marker)
-    mode.build()
-    mode.restart()
-    if carry.kept:
-        primary = mode.primary()
-        if primary is not None:
-            apply_inventory(primary, carry)
-    mode.menu = ""
-    mode.started = True
-    mode.finished_episode = False
-    mode.secret_exit = False
-    mode.notice = map_heading(marker).upper()
-    mode.notice_timer = 3.0
-
-
-def ending_music(marker: str) -> str:
-    return "D_VICTOR.mid" if marker[1] in "12" else "D_BUNNY.mid"
-
-
-def finish_level(mode: DoomHangarMode, secret: bool = False) -> None:
-    if mode.won:
-        return
-    mode.won = True
-    mode.secret_exit = secret
-    mode.music.play("D_INTER.mid")
-    for player in mode.marines():
-        MovementComponent.StopMovementImmediately(as_(CharacterMovementComponent, player.CharacterMovement))
-
-
-def advance(mode: DoomHangarMode) -> None:
-    marker = next_map(mode.marker, mode.secret_exit)
-    if marker == "":
-        mode.finished_episode = True
-        mode.music.play(ending_music(mode.marker))
-        mode.menu = "ending"
-        return
-    primary = mode.primary()
-    carried = Inventory()
-    if primary is not None:
-        carried = inventory(primary)
-    load_level(mode, marker, mode.skill, carried)
-
-
-def menu_input(mode: DoomHangarMode, controller: DoomController) -> None:
-    """The title screen and the pause: Enter starts or resumes (the Python game's full menus are not
-    ported yet)."""
-    if PlayerController.WasInputKeyJustPressed(controller, "Enter"):
-        if mode.menu == "ending":
-            load_level(mode, "E" + str(int(mode.marker[1]) % 4 + 1) + "M1", mode.skill, Inventory())
-            return
-        if not mode.started:
-            mode.started = True
-            mode.music.play(music_name(mode.marker))
-        leave_menu(mode)
-    elif PlayerController.WasInputKeyJustPressed(controller, "Escape") and mode.started and mode.menu != "ending":
-        leave_menu(mode)

@@ -6,11 +6,13 @@ effect and sector queries the rest of the game makes through `mode_now()` mean t
 """
 
 from doom import campaign, dataset, geometry, lighting, pylib, specials
-from doom.common import CEILING_KEY, FLOOR_KEY, SCALE, section, vec
+from doom.common import CEILING_KEY, FLOOR_KEY, SCALE, TIC, player_now, section, vec
 from doom.data import AnimatedMaterial, ButtonList, MapData, ScrollMaterial, SectorHit
 from doom.records import Bucket, Ceiling, ClearanceFace, Door, Mover, SkyFace, WallFace
 from doom.animation import EFFECT_STATES
 from doom.music import DoomMusic
+from doom.player import DoomMarine
+from doom.state import INVULNERABILITY, DoomPlayerState
 from doom.world import DoomEffect, DoomGeometry
 
 
@@ -53,6 +55,12 @@ class LevelRuntime(Actor):
     ceilings: dict[int, Ceiling]
     switches: set[int]
     sector_cache: dict[int, SectorHit]
+    invulnerability_material: MaterialInstanceDynamic  # the camera's tint while invulnerable (made on first use)
+    # The cheat console of this machine (console.py).
+    console_text: str
+    console_lines: list[str]
+    console_history: list[str]
+    console_history_index: int
     # The level's totals and flags (the game mode's; the game state replicates them).
     won: bool
     kills: int
@@ -87,6 +95,13 @@ class LevelRuntime(Actor):
         """The single-player menu stops the game; in a network game nothing can."""
         return self.menu != "" and not self.networked
 
+    def primary(self) -> DoomPlayerState:
+        """The DoomPlayerState of the player at this machine (player controller 0)."""
+        controller = GameplayStatics.GetPlayerController(PlayerIndex=0)
+        if controller is None:
+            return None
+        return cast(DoomPlayerState, controller.PlayerState)
+
     def init_common(self) -> None:
         """Everything local to this machine's copy of the level (nothing here replicates)."""
         self.menu = "main"
@@ -113,6 +128,10 @@ class LevelRuntime(Actor):
         self.ceilings.clear()
         self.switches.clear()
         self.sector_cache.clear()
+        self.console_text = ""
+        self.console_lines = ["DOOM CONSOLE - F1 / ESC TO CLOSE - HELP FOR COMMANDS"]
+        self.console_history = []
+        self.console_history_index = 0
 
     def init_counters(self) -> None:
         """The level's totals and flags (the game mode's; the game state replicates them)."""
@@ -130,6 +149,10 @@ class LevelRuntime(Actor):
     def load_data(self, marker: str) -> None:
         self.marker = marker
         self.data = dataset.load_map(marker)
+
+    def things(self) -> list[Actor]:
+        """The actors the lit mode lights and the automap shows: the level's own (the game mode's)."""
+        return self.objects
 
     def clear_level(self) -> None:
         """Forget the built level: destroy its native geometry and every cached material."""
@@ -177,6 +200,19 @@ class LevelRuntime(Actor):
         effect.image(EFFECT_STATES[name].frames[0].key)
         self.objects.append(effect)
         return effect
+
+    def update_view(self, delta_seconds: float) -> None:
+        """Local screen effects of the player at this machine (the invulnerability tint)."""
+        player = cast(DoomMarine, player_now())
+        ps = self.primary()
+        if player is None or ps is None:
+            return
+        if self.invulnerability_material is None:
+            parent = cast(MaterialInterface, pylib.load_object(dataset.CONTENT + "/M_Invulnerability.M_Invulnerability"))
+            self.invulnerability_material = KismetMaterialLibrary.CreateDynamicMaterialInstance(Parent=parent)
+        invulnerability = ps.power(INVULNERABILITY)
+        active = invulnerability > 4 or (invulnerability > 0 and bool(int(invulnerability / TIC) & 8))
+        CameraComponent.AddOrUpdateBlendable(player.camera, self.invulnerability_material, 1.0 if active else 0.0)
 
     def effect(self, name: str, location: Vector) -> None:
         """A short-lived effect everywhere (a multicast in a network game, which is not ported yet)."""

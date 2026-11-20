@@ -1,8 +1,20 @@
-from doom import campaign
-from doom.common import SCALE, TIC, mode_now, show_sprite, xy
+from doom import campaign, console
+from doom.common import KEYS, SCALE, TIC, mode_now, show_sprite, xy
 from doom.state import DoomPlayerState
 from doom.visual import sprite_view, view_rotation
 
+# Python's pairs of (key, weapon) and (key, direction): a map keeps the order they are written in.
+WEAPON_KEYS: dict[str, str] = {
+    "One": "fist",
+    "Two": "pistol",
+    "Three": "shotgun",
+    "Four": "chaingun",
+    "Five": "rocket",
+    "Six": "plasma",
+    "Seven": "bfg",
+    "Eight": "chainsaw",
+}
+SCROLL_KEYS: dict[str, int] = {"MouseScrollUp": 1, "MouseScrollDown": -1}
 WEAPON_CYCLE: list[str] = ["fist", "chainsaw", "pistol", "shotgun", "chaingun", "rocket", "plasma", "bfg"]
 WALK_SPEED = 500.0
 RUN_SPEED = 900.0
@@ -164,88 +176,91 @@ class DoomController(PlayerController):
         self.yaw = yaw
         Controller.SetControlRotation(self, KismetMathLibrary.MakeRotator(0.0, 0.0, yaw))
 
-    def choose(self, ps: DoomPlayerState, current: str, weapon: str) -> str:
-        """The weapon a number key selects: the one it names when the marine has it."""
-        return weapon if weapon in ps.weapons else current
+    # -- input -----------------------------------------------------------------------------------------------
+    # A client asks the server to act (Python's `to_server_*` calls); the network game is not ported yet, so the
+    # branches for a machine without authority do nothing here.
 
     def tick(self, delta_seconds: float) -> None:
         mode = mode_now()
         player = cast(DoomMarine, Controller.K2_GetPawn(self))
-        if mode is None or not mode.loaded_map or player is None or self.automated:
+        if (
+            mode is None
+            or not mode.loaded_map
+            or player is None
+            or self.automated
+            or not Controller.IsLocalController(self)
+        ):
             return
         ps = self.doom_state()
         if ps is None:
             return
-        if mode.menu != "":
+        if mode.menu == "console":
+            console.input_tick(mode, self)
+            return
+        if not mode.menu and PlayerController.WasInputKeyJustPressed(self, console.CONTROL_KEYS["F1"]):
+            mode.menu = "console"
+            if not mode.networked:
+                MovementComponent.StopMovementImmediately(as_(CharacterMovementComponent, player.CharacterMovement))
+            return
+        if mode.menu:
             campaign.menu_input(mode, self)
             return
-        if PlayerController.WasInputKeyJustPressed(self, "Escape"):
+        if PlayerController.WasInputKeyJustPressed(self, KEYS["Escape"]):
             campaign.enter_menu(mode)
             return
-        if PlayerController.WasInputKeyJustPressed(self, "R"):
+        if not mode.networked:
+            if PlayerController.WasInputKeyJustPressed(self, KEYS["F5"]):
+                campaign.save_game(mode, 5)
+            if PlayerController.WasInputKeyJustPressed(self, KEYS["F9"]):
+                campaign.load_game(mode, 5)
+                return
+        if mode.won and PlayerController.WasInputKeyJustPressed(self, KEYS["Enter"]):
+            if Actor.HasAuthority(self):
+                campaign.advance(mode)
+            return
+        if not mode.networked and PlayerController.WasInputKeyJustPressed(self, KEYS["R"]):
             mode.restart()
-        if PlayerController.WasInputKeyJustPressed(self, "Tab"):
+        if PlayerController.WasInputKeyJustPressed(self, KEYS["Tab"]):
             mode.show_map = not mode.show_map
         if ps.dead or mode.won:
             return
         mx = PlayerController.GetInputMouseDelta(self).DeltaX
         self.yaw += mx * 1.2
         Controller.SetControlRotation(self, KismetMathLibrary.MakeRotator(0.0, 0.0, self.yaw))
-        forward = 0.0
-        if PlayerController.IsInputKeyDown(self, "W"):
-            forward += 1.0
-        if PlayerController.IsInputKeyDown(self, "S"):
-            forward -= 1.0
-        right = 0.0
-        if PlayerController.IsInputKeyDown(self, "D"):
-            right += 1.0
-        if PlayerController.IsInputKeyDown(self, "A"):
-            right -= 1.0
+        forward = float(PlayerController.IsInputKeyDown(self, KEYS["W"])) - float(
+            PlayerController.IsInputKeyDown(self, KEYS["S"])
+        )
+        right = float(PlayerController.IsInputKeyDown(self, KEYS["D"])) - float(
+            PlayerController.IsInputKeyDown(self, KEYS["A"])
+        )
         yaw = math.radians(self.yaw)
-        run = PlayerController.IsInputKeyDown(self, "LeftShift")
+        run = PlayerController.IsInputKeyDown(self, KEYS["LeftShift"])
         movement = as_(CharacterMovementComponent, player.CharacterMovement)
         movement.MaxWalkSpeed = RUN_SPEED if run else WALK_SPEED
         movement.MaxFlySpeed = RUN_SPEED if run else WALK_SPEED
         Pawn.AddMovementInput(player, KismetMathLibrary.MakeVector(math.cos(yaw), math.sin(yaw), 0.0), forward, False)
         Pawn.AddMovementInput(player, KismetMathLibrary.MakeVector(-math.sin(yaw), math.cos(yaw), 0.0), right, False)
         current = ps.weapon
-        if PlayerController.WasInputKeyJustPressed(self, "One"):
-            if "chainsaw" in ps.weapons:
-                current = "fist" if current == "chainsaw" else "chainsaw"
-            else:
-                current = "fist"
-        if PlayerController.WasInputKeyJustPressed(self, "Two"):
-            current = self.choose(ps, current, "pistol")
-        if PlayerController.WasInputKeyJustPressed(self, "Three"):
-            current = self.choose(ps, current, "shotgun")
-        if PlayerController.WasInputKeyJustPressed(self, "Four"):
-            current = self.choose(ps, current, "chaingun")
-        if PlayerController.WasInputKeyJustPressed(self, "Five"):
-            current = self.choose(ps, current, "rocket")
-        if PlayerController.WasInputKeyJustPressed(self, "Six"):
-            current = self.choose(ps, current, "plasma")
-        if PlayerController.WasInputKeyJustPressed(self, "Seven"):
-            current = self.choose(ps, current, "bfg")
-        if PlayerController.WasInputKeyJustPressed(self, "Eight"):
-            current = self.choose(ps, current, "chainsaw")
-        direction = 0
-        if PlayerController.WasInputKeyJustPressed(self, "MouseScrollUp"):
-            direction = 1
-        if PlayerController.WasInputKeyJustPressed(self, "MouseScrollDown"):
-            direction = -1
-        if direction != 0:
-            owned: list[str] = []
-            for weapon in WEAPON_CYCLE:
+        for key, weapon in WEAPON_KEYS.items():
+            if PlayerController.WasInputKeyJustPressed(self, KEYS[key]):
+                if key == "One" and "chainsaw" in ps.weapons:
+                    weapon = "fist" if current == "chainsaw" else "chainsaw"
                 if weapon in ps.weapons:
-                    owned.append(weapon)
-            if owned:
-                at = owned.index(current) if current in owned else 0
-                current = owned[(at + direction) % len(owned)]
+                    current = weapon
+        for key, direction in SCROLL_KEYS.items():
+            if PlayerController.WasInputKeyJustPressed(self, KEYS[key]):
+                owned: list[str] = [weapon for weapon in WEAPON_CYCLE if weapon in ps.weapons]
+                if owned:
+                    index = owned.index(current) if current in owned else 0
+                    current = owned[(index + direction) % len(owned)]
         if current != ps.weapon:
-            ps.weapon = current
-        held = PlayerController.IsInputKeyDown(self, "LeftMouseButton")
-        ps.fire_held = held
-        if held:
-            mode.fire(ps)
-        if PlayerController.WasInputKeyJustPressed(self, "E"):
-            mode.use(ps)
+            if Actor.HasAuthority(self):
+                ps.weapon = current
+        held = PlayerController.IsInputKeyDown(self, KEYS["LeftMouseButton"])
+        if Actor.HasAuthority(self):
+            ps.fire_held = held
+            if held:
+                mode.fire(ps)
+        if PlayerController.WasInputKeyJustPressed(self, KEYS["E"]):
+            if Actor.HasAuthority(self):
+                mode.use(ps)

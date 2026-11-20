@@ -1,4 +1,4 @@
-from doom import campaign, dataset, geometry, net, pylib, rng, specials
+from doom import campaign, console, dataset, geometry, lighting, net, pylib, rng, specials
 from doom.animation import WEAPON_EVENTS, WEAPON_REFIRE
 from doom.common import DECOR, ITEMS, SCALE, TIC, clear_cache, ray, segments_cross, vec, weapon_frame, weapon_time, xy
 from doom.data import HeapItem, IntPair, MatchRules, NoiseEdge, NoiseList, Portal, PortalList, RespawnEntry, RoutePath
@@ -63,6 +63,7 @@ class DoomHangarMode(LevelRuntime):
         self.networked = net.networked()
         self.init_common()
         self.init_counters()
+        console.initialize(self)
         self.maps = dataset.manifest().maps
         start = "E1M1"
         self.match_name = "coop"
@@ -90,6 +91,7 @@ class DoomHangarMode(LevelRuntime):
         self.restart()
         if not self.networked:
             self.music.play("D_INTRO.mid")  # the title screen's score; a co-op game starts in the level
+        lighting.start(self)
         self.loaded_map = True
 
     # -- the players ---------------------------------------------------------------------------------------
@@ -106,13 +108,6 @@ class DoomHangarMode(LevelRuntime):
 
     def marines(self) -> list[DoomMarine]:
         return net.marines()
-
-    def primary(self) -> DoomPlayerState:
-        """The DoomPlayerState of the player at this machine (player controller 0)."""
-        controller = GameplayStatics.GetPlayerController(PlayerIndex=0)
-        if controller is None:
-            return None
-        return cast(DoomPlayerState, controller.PlayerState)
 
     def everyone_dead(self) -> bool:
         players = self.players()
@@ -792,6 +787,7 @@ class DoomHangarMode(LevelRuntime):
         players = self.players()
         for ps in players:
             ps.advance(delta_seconds)
+        self.update_view(delta_seconds)
         for ps in players:
             if ps.fire_held and (ps.weapon_action == "plasma" or not ps.is_local()):
                 # With the trigger held the rifle fires again at its refire tic, before its cool-down frame

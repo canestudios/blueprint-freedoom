@@ -302,3 +302,145 @@ class Inventory(Struct):
 class Temper(Struct):
     eager: int  # map units within which the monster always fires
     cap: float  # the highest chance that it holds fire, far away
+
+
+class Slider(Struct):
+    """A lighting slider of the menu: its row, its key, its steps and the neutral one."""
+
+    label: str
+    key: str
+    steps: list[float]
+    neutral: int
+
+
+class BeholdPower(Struct):
+    """What IDBEHOLD<letter> toggles. Python names the player state's field; the port's powers are indices into
+    `DoomPlayerState.power_until` (state.INVULNERABILITY...)."""
+
+    power: int
+    seconds: float
+    name: str
+
+
+# -- saved games ---------------------------------------------------------------------------------------------
+
+
+class DoorState(Struct):
+    """A door of a save: Python writes the door's dict without its actor."""
+
+    height: float
+    target: float
+    opened: bool
+    timer: float
+    closed: float
+    speed: float
+    reopen: bool
+    stays: bool
+
+
+class MoverState(Struct):
+    kind: str
+    speed: float
+    target: float
+    offset: float
+    goal: float
+    wait: float
+    active: bool
+    high: float
+
+
+class CeilingState(Struct):
+    offset: float
+    goal: float
+    speed: float
+    active: bool
+    low: float
+    high: float
+    cycle: bool
+    crush: bool
+    slows: bool
+    base_speed: float
+
+
+class SavedThing(Struct):
+    """One object of a save: Python writes {role, id, position, hidden, owner_id, fields}, where `fields` holds
+    those of its list that the object has. Here every field of that list is a member, and each kind of object
+    fills its own (campaign.object_fields); "attack" of Python's list belongs to no object of the game."""
+
+    role: str
+    id: int
+    position: Vector
+    hidden: bool
+    owner_id: int
+    kind: int
+    prefix: str
+    health: int
+    dead: bool
+    awake: bool
+    clock: float
+    frame: str
+    key: str
+    taken: bool
+    dropped: bool
+    exploded: bool
+    anim: list[ActionFrame]
+    anim_time: float
+    fired: bool
+    action_event: int
+    facing: float
+    charge_time: float
+    charge_direction: Vector
+    age: float
+    dx: float
+    dy: float
+    dz: float
+    speed: float
+    damage: int
+    radius: float
+    weapon: str
+    friendly: bool
+    stage: str
+    family: str
+    sprayed: bool
+    spawn_x: float
+    spawn_y: float
+    spawn_z: float
+    spawn_health: int
+    type_id: int
+
+
+class DoomSave(SaveGame):
+    """A saved game: what the Python game writes to a slot's JSON file, in an engine SaveGame object, which
+    `SaveGameToSlot` stores in the engine's own binary format (Saved/SaveGames/<slot>.sav)."""
+
+    version: int
+    source_sha256: str
+    map: str
+    skill: int
+    inventory: Inventory
+    keys: list[str]
+    key_kinds: dict[str, int]
+    player: Vector
+    rotation: Rotator
+    elapsed: float
+    cooldown: float
+    weapon_action: str
+    weapon_clock: float
+    weapon_event: int
+    flash_variant: int
+    pickup_flash: float
+    berserk_flash: float
+    kills: int
+    item_count: int
+    secrets: list[int]
+    triggered: list[int]
+    switches: list[int]
+    switch_timers: dict[int, float]
+    won: bool
+    secret_exit: bool
+    dead: bool
+    doors: dict[int, DoorState]
+    movers: dict[int, MoverState]
+    ceilings: dict[int, CeilingState]
+    objects: list[SavedThing]
+    random_state: int

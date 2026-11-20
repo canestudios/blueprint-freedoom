@@ -39,6 +39,38 @@ for thing in THING_SPRITES:
 FLOOR_KEY = 100000
 CEILING_KEY = 200000
 SCALE = 2.0
+# The keys of the keyboard and mouse the game reads, by name. Python makes each one from its name
+# (`ue.Key(key_name=name)`); a Blueprint has no node that does (Make Key takes nothing), so each key is a literal.
+KEYS: dict[str, Key] = {
+    "W": "W",
+    "A": "A",
+    "S": "S",
+    "D": "D",
+    "LeftShift": "LeftShift",
+    "LeftMouseButton": "LeftMouseButton",
+    "MouseScrollUp": "MouseScrollUp",
+    "MouseScrollDown": "MouseScrollDown",
+    "E": "E",
+    "R": "R",
+    "Tab": "Tab",
+    "One": "One",
+    "Two": "Two",
+    "Three": "Three",
+    "Escape": "Escape",
+    "Enter": "Enter",
+    "Up": "Up",
+    "Down": "Down",
+    "Left": "Left",
+    "Right": "Right",
+    "F5": "F5",
+    "F9": "F9",
+    "Four": "Four",
+    "Five": "Five",
+    "Six": "Six",
+    "Seven": "Seven",
+    "Eight": "Eight",
+}
+WHITE: LinearColor = KismetMathLibrary.MakeColor(1.0, 1.0, 1.0, 1.0)
 TIC = 1 / 35
 
 
