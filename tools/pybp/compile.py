@@ -11,6 +11,7 @@ import ast
 import copy
 import json
 import math
+import re
 from typing import Any
 
 from .api import Api, Schema
@@ -39,13 +40,16 @@ ENGINE_MEMBERS = {
 MUTATORS = {
     "array": {"append", "extend", "clear", "insert", "remove", "pop"},
     "map": {"pop", "remove", "clear", "update"},
-    "set": {"add", "discard", "remove", "clear"},
+    "set": {"add", "discard", "remove", "clear", "update"},
 }
 STRING_METHODS = {
     "startswith": ("StartsWith", BOOL), "endswith": ("EndsWith", BOOL), "upper": ("ToUpper", STR),
-    "lower": ("ToLower", STR), "strip": ("TrimTrailing", STR), "isdigit": ("IsNumeric", BOOL),
+    "lower": ("ToLower", STR), "lstrip": ("Trim", STR), "rstrip": ("TrimTrailing", STR),
     "find": ("FindSubstring", INT), "replace": ("Replace", STR),
 }
+TL = "KismetTextLibrary"
+# A format spec of an f-string: an optional `+`, zero padding to a number of digits, and `d` or `.<n>f`.
+FORMAT_SPEC = re.compile(r"(?P<sign>\+?)(?:0(?P<width>\d+))?(?:\.(?P<places>\d+))?(?P<kind>[df]?)")
 
 
 def quote(text: str) -> str:
@@ -508,12 +512,15 @@ class Fn:
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range":
             return self.for_range(s, it)
         index_name = None
+        index_start: ast.expr | None = None
         target = s.target
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "enumerate":
             if not (isinstance(target, ast.Tuple) and len(target.elts) == 2):
                 raise self.fail("enumerate needs `for index, item in`", s)
             index_node, target = target.elts
             assert isinstance(index_node, ast.Name)
+            starts = it.args[1:] + [k.value for k in it.keywords if k.arg == "start"]
+            index_start = starts[0] if starts else None
             index_name, it = index_node.id, it.args[0]
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and it.func.attr in (
             "items", "keys", "values"
@@ -525,6 +532,9 @@ class Fn:
         if t.k == "set":
             code, t = f"(`{SETL}.Set_ToArray` {code})", T("array", a=t.a)
             code = self.lift(code, t)
+        if t.k == "str":
+            # A string iterates over its characters.
+            code, t = f"(`{SL}.GetCharacterArrayFromString` {code})", T("array", a=(STR,))
         if t.k != "array":
             raise self.fail(f"cannot iterate over {t}", s)
         if not isinstance(target, ast.Name):
@@ -538,7 +548,8 @@ class Fn:
         self.declare(target.id, t.a[0], s)
         first = [self.wr(self.local_name(target.id), element)]
         if index_name is not None:
-            self.wires[index_name] = (index, INT)
+            start = self.expr(index_start, INT)[0] if index_start is not None else ""
+            self.wires[index_name] = (f"(+ {index} {start})" if start else index, INT)
         return self.loop(f"(for ({element} {index}) {code}", first, s.body)
 
     def for_range(self, s: ast.For, it: ast.Call) -> list[str]:
@@ -643,6 +654,12 @@ class Fn:
 
     def assign_many(self, target: ast.Tuple, value: ast.expr) -> list[str]:
         names = target.elts
+        if (isinstance(value, ast.IfExp) and isinstance(value.body, ast.Tuple) and isinstance(value.orelse, ast.Tuple)
+                and len(value.body.elts) == len(value.orelse.elts) == len(names)):
+            # `a, b = (x, y) if c else (z, w)`: one conditional expression per name.
+            picks = [ast.copy_location(ast.IfExp(value.test, x, y), value)
+                     for x, y in zip(value.body.elts, value.orelse.elts, strict=True)]
+            value = ast.copy_location(ast.Tuple(picks, ast.Load()), value)
         if isinstance(value, ast.Tuple):
             if len(value.elts) != len(names):
                 raise self.fail("unpacking count mismatch", value)
@@ -659,9 +676,21 @@ class Fn:
             for name, code, t in staged:
                 out += self.store(name, code, t)
             return out
-        outs = self.outputs(value)
+        outs = self.outputs(value) if isinstance(value, ast.Call) else None
         if outs is None or len(outs) != len(names):
-            raise self.fail(f"cannot unpack {ast.unparse(value)} into {len(names)} names", value)
+            # A struct of the sources unpacks into its fields, in order (what Python's tuples do).
+            if outs is not None and len(outs) == 1:
+                code, t = outs[0]
+            else:
+                (code, t), _, _ = self.capture(lambda: self.expr(value))
+                if t.k == "struct":
+                    code, t = self.expr(value)
+            struct = self.p.struct(t.n) if t.k == "struct" else None
+            if struct is None or len(struct.fields) != len(names):
+                raise self.fail(f"cannot unpack {ast.unparse(value)} into {len(names)} names", value)
+            hold = self.temp(t, "unpack")
+            self.emit(self.wr(hold, code))
+            outs = [self.struct_field(self.rd(hold), t, f.name, value) for f in struct.fields]
         out = []
         for name, (code, t) in zip(names, outs, strict=True):
             out += self.store(name, code, t)
@@ -798,7 +827,9 @@ class Fn:
         if isinstance(value, float):
             return number(value), FLOAT
         if isinstance(value, str):
-            return quote(value), (want if want is not None and want.k in ("name", "enum") else STR)
+            # A key of the keyboard or mouse is written as its name ("Enter"), as a pin's default value.
+            literal_kind = want is not None and (want.k in ("name", "enum") or (want.k == "struct" and want.n == "Key"))
+            return quote(value), (want if literal_kind else STR)
         raise self.fail(f"no literal for {value!r}")
 
     def name(self, node: ast.Name, want: T | None) -> tuple[str, T]:
@@ -886,13 +917,18 @@ class Fn:
             return self.fstring(node), STR
         if isinstance(node, (ast.List, ast.Tuple)) and want is not None and want.k == "array":
             return self.array_literal(node, want)
-        if isinstance(node, ast.List):
-            if not node.elts:
-                raise self.fail("an empty list needs a declared type", node)
-            first = self.capture(lambda: self.expr(node.elts[0]))[0][1]
-            return self.array_literal(node, T("array", a=(first,)))
         if isinstance(node, ast.Tuple) and want is not None and want.k == "struct":
             return self.make_struct(want, list(node.elts), {}, node)
+        if isinstance(node, ast.List) or (isinstance(node, ast.Tuple) and (want is None or want.k == "any")):
+            # A tuple of values is a list here (a Blueprint has no tuple values).
+            if not node.elts:
+                raise self.fail("an empty list needs a declared type", node)
+            head = node.elts[0]
+            if isinstance(head, ast.Starred):
+                first = self.capture(lambda: self.expr(head.value))[0][1]
+                return self.array_literal(node, first)
+            first = self.capture(lambda: self.expr(head))[0][1]
+            return self.array_literal(node, T("array", a=(first,)))
         if isinstance(node, ast.Dict) and want is not None and want.k == "map":
             if not node.keys:
                 return self.empty(want), want
@@ -914,36 +950,55 @@ class Fn:
                 code, t = self.expr(item, want.a[0])
                 self.emit(f"(`{SETL}.Set_Add` {self.rd(hold)} {self.fit(code, t, want.a[0])})")
             return self.rd(hold), want
-        if isinstance(node, ast.ListComp):
+        if isinstance(node, (ast.ListComp, ast.DictComp)):
             return self.comprehension(node, want)
         raise self.fail(f"unsupported expression {type(node).__name__}: {ast.unparse(node)}", node)
 
     def array_literal(self, node: ast.List | ast.Tuple, want: T) -> tuple[str, T]:
         if not node.elts:
             return self.empty(want), want
+        if any(isinstance(item, ast.Starred) for item in node.elts):
+            # `[*a, b]`: a new list that the parts are added to in order.
+            hold = self.temp(want, "list")
+            self.emit(f"(`{AL}.Array_Clear` {self.rd(hold)})")
+            for item in node.elts:
+                if isinstance(item, ast.Starred):
+                    code, _ = self.expr(item.value, want)
+                    self.emit(f"(`{AL}.Array_Append` {self.rd(hold)} {code})")
+                else:
+                    code, t = self.expr(item, want.a[0])
+                    self.emit(f"(`{AL}.Array_Add` {self.rd(hold)} {self.fit(code, t, want.a[0])})")
+            return self.rd(hold), want
         items = []
         for item in node.elts:
             code, t = self.expr(item, want.a[0])
             items.append(self.fit(code, t, want.a[0]))
         return f"(`|MakeArray` {' '.join(items)} :!type {quote(self.spell(want.a[0]))})", want
 
-    def comprehension(self, node: ast.ListComp, want: T | None) -> tuple[str, T]:
-        """[elt for x in xs if c]: a temporary array filled by a loop that runs before the statement."""
+    def comprehension(self, node: ast.ListComp | ast.DictComp, want: T | None) -> tuple[str, T]:
+        """[elt for x in xs if c], {k: v for ...}: a temporary list or map filled by a loop that runs before the
+        statement."""
         if len(node.generators) != 1:
             raise self.fail("only one `for` in a comprehension", node)
         gen = node.generators[0]
-        if want is None or want.k != "array":
-            raise self.fail("a comprehension needs a declared list type (annotate the target)", node)
-        result = self.temp(want, "list")
-        append = ast.Expr(ast.Call(ast.Attribute(ast.Name(result, ast.Load()), "append", ast.Load()), [node.elt], []))
-        body: list[ast.stmt] = [append]
+        kind = "map" if isinstance(node, ast.DictComp) else "array"
+        if want is None or want.k != kind:
+            raise self.fail(f"a comprehension needs a declared {'dict' if kind == 'map' else 'list'} type "
+                            "(annotate the target)", node)
+        result = self.temp(want, "map" if kind == "map" else "list")
+        if isinstance(node, ast.DictComp):
+            store = ast.Subscript(ast.Name(result, ast.Load()), node.key, ast.Store())
+            body: list[ast.stmt] = [ast.Assign([store], node.value)]
+        else:
+            body = [ast.Expr(ast.Call(ast.Attribute(ast.Name(result, ast.Load()), "append", ast.Load()), [node.elt],
+                                      []))]
         for test in reversed(gen.ifs):
             body = [ast.If(test, body, [])]
         loop = ast.For(gen.target, gen.iter, body, [])
         ast.fix_missing_locations(ast.copy_location(loop, node))
         for sub in ast.walk(loop):
             ast.copy_location(sub, node)
-        self.emit(f"(`{AL}.Array_Clear` {self.rd(result)})")
+        self.emit(f"(`{MAPL if kind == 'map' else AL}.{'Map' if kind == 'map' else 'Array'}_Clear` {self.rd(result)})")
         for line in self.for_(loop):
             self.emit(line)
         return self.rd(result), want
@@ -954,8 +1009,17 @@ class Fn:
             if isinstance(value, ast.Constant):
                 parts.append(quote(str(value.value)))
             elif isinstance(value, ast.FormattedValue):
-                code, t = self.expr(value.value)
-                parts.append(self.to_str(code, t))
+                inner = value.value
+                if isinstance(inner, ast.IfExp) and value.format_spec is None:
+                    # Each branch is formatted on its own, whatever its type.
+                    as_text = [ast.copy_location(ast.Call(ast.Name("str", ast.Load()), [b], []), b)
+                               for b in (inner.body, inner.orelse)]
+                    inner = ast.copy_location(ast.IfExp(inner.test, *as_text), inner)
+                code, t = self.expr(inner)
+                if value.format_spec is not None:
+                    parts.append(self.formatted(code, t, value.format_spec))
+                else:
+                    parts.append(self.to_str(code, t))
         if not parts:
             return '""'
         out = parts[0]
@@ -972,6 +1036,42 @@ class Fn:
             raise self.fail(f"cannot turn {t} into a string")
         return f"(`{SL}.{conv}` {code})"
 
+    def engine_pure(self, ref: str, pins: dict[str, str]) -> str:
+        """A pure engine node with its input pins given by name (checked against the node's schema)."""
+        known = {pin.name for pin in self.api.get(ref).inputs}
+        for name in pins:
+            if name not in known:
+                raise self.fail(f"{ref} has no input pin {name}")
+        return f"(`{ref}` {' '.join(f':`{name}` {code}' for name, code in pins.items())})"
+
+    def formatted(self, code: str, t: T, spec_node: ast.expr) -> str:
+        """`{value:spec}` of an f-string: the engine's number-to-text conversions do the formatting.
+
+        Supported: `+` (always a sign), `0<n>` (at least n digits; unlike Python the sign is not counted) and `d`
+        or `.<n>f` (n decimals, rounded half to even). The text is formatted for the current culture, which
+        for the game's numbers (no grouping) only matters in a culture whose decimal mark is not a point.
+        """
+        spec = "".join(str(v.value) for v in getattr(spec_node, "values", []) if isinstance(v, ast.Constant))
+        match = FORMAT_SPEC.fullmatch(spec)
+        if match is None or any(not isinstance(v, ast.Constant) for v in getattr(spec_node, "values", [])):
+            raise self.fail(f"format spec {spec!r} is not supported (+, 0<digits>, d, .<places>f)", spec_node)
+        sign = "true" if match["sign"] else "false"
+        digits = match["width"] or "1"
+        places = match["places"]
+        if match["kind"] == "d" or (not match["kind"] and places is None and t.k == "int"):
+            if t.k != "int":
+                raise self.fail(f"format spec {spec!r} needs an integer, not {t}", spec_node)
+            text = self.engine_pure(f"{TL}.Conv_IntToText", {
+                "Value": code, "bAlwaysSign": sign, "bUseGrouping": "false",
+                "MinimumIntegralDigits": digits, "MaximumIntegralDigits": "324"})
+        else:
+            places = places if places is not None else "6"
+            text = self.engine_pure(f"{TL}.Conv_DoubleToText", {
+                "Value": self.fit(code, t, FLOAT), "RoundingMode": quote("HalfToEven"), "bAlwaysSign": sign,
+                "bUseGrouping": "false", "MinimumIntegralDigits": digits, "MaximumIntegralDigits": "324",
+                "MinimumFractionalDigits": places, "MaximumFractionalDigits": places})
+        return f"(`{TL}.Conv_TextToString` {text})"
+
     def ifexp(self, node: ast.IfExp, want: T | None) -> tuple[str, T]:
         test = self.cond(node.test)
         (a, at), pre_a, unsafe_a = self.capture(lambda: self.expr(node.body, want))
@@ -979,8 +1079,10 @@ class Fn:
         t = at if at.k not in ("any", "void") else bt
         if at.k != bt.k and {at.k, bt.k} == {"int", "float"}:
             t = FLOAT
-        # A Select node of literals gives strings: an enum is chosen by a branch into a typed local.
-        simple = not any(i for _, i in pre_a + pre_b) and not unsafe_a and not unsafe_b and t.k != "enum"
+        # A Select node of literals gives strings: an enum is chosen by a branch into a typed local, and so is a
+        # container (a Select node does not take one).
+        simple = not any(i for _, i in pre_a + pre_b) and not unsafe_a and not unsafe_b and t.k not in (
+            "enum", "array", "map", "set")
         if simple:
             self.pre += pre_a + pre_b
             return f"(select `bool` {test} :`false` {self.fit(b, bt, t)} :`true` {self.fit(a, at, t)})", t
@@ -1033,9 +1135,11 @@ class Fn:
         return parts[0] if len(parts) == 1 else f"(and {' '.join(parts)})"
 
     def compare_pair(self, left: ast.expr, op: ast.cmpop, right: ast.expr) -> str:
-        if isinstance(op, (ast.Is, ast.IsNot)) or (
-            isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(right, ast.Constant) and right.value is None
-        ):
+        none = isinstance(right, ast.Constant) and right.value is None
+        if isinstance(op, (ast.Is, ast.IsNot)) and not none:
+            # Identity of two objects: their references are equal.
+            op = ast.Eq() if isinstance(op, ast.Is) else ast.NotEq()
+        if none and isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
             code, _ = self.expr(left)
             valid = f"(`{SYS}.IsValid` {code})"
             return valid if isinstance(op, (ast.IsNot, ast.NotEq)) else f"(not {valid})"
@@ -1058,6 +1162,13 @@ class Fn:
         if isinstance(right, (ast.Tuple, ast.List, ast.Set)):
             tests = [self.compare_pair(left, ast.Eq(), item) for item in right.elts]
             return tests[0] if len(tests) == 1 else f"(or {' '.join(tests)})"
+        if (isinstance(right, ast.Call) and isinstance(right.func, ast.Name) and right.func.id == "range"
+                and 1 <= len(right.args) <= 2):
+            # `x in range(a, b)`: a <= x < b.
+            code, _ = self.expr(left, INT)
+            bounds = [self.expr(a, INT)[0] for a in right.args]
+            low, high = ("0", bounds[0]) if len(bounds) == 1 else bounds
+            return f"(and (<= {low} {code}) (< {code} {high}))"
         rc, rt = self.expr(right)
         lc, lt = self.expr(left, rt.a[0] if rt.a else None)
         if rt.k == "array":
@@ -1195,12 +1306,17 @@ class Fn:
         raise self.fail(f"no field {name} on the engine struct {bt.n}", node)
 
     def subscript(self, node: ast.Subscript) -> tuple[str, T]:
-        base, bt = self.expr(node.value)
         index = node.slice
+        if isinstance(node.value, ast.Call) and isinstance(index, ast.Constant) and isinstance(index.value, int):
+            # One value of a call that gives several (Python's tuple, indexed).
+            outs, _, _ = self.capture(lambda: self.outputs(node.value))
+            if outs is not None and len(outs) > 1:
+                return self.outputs(node.value)[index.value]
+        base, bt = self.expr(node.value)
         if bt.k == "array":
-            self.unsafe = True
             if isinstance(index, ast.Slice):
-                raise self.fail("array slices are not supported", node)
+                return self.array_slice(base, bt, index, node)
+            self.unsafe = True
             if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
                 back, _ = self.expr(index.operand, INT)
                 return f"(`{AL}.Array_Get` {base} (- (`{AL}.Array_Length` {base}) {back}))", bt.a[0]
@@ -1215,21 +1331,57 @@ class Fn:
             if isinstance(index, ast.Slice):
                 if index.step is not None:
                     raise self.fail("string steps are not supported", node)
-                if index.lower is None and index.upper is not None:
-                    return f"(`{SL}.Left` {base} {self.expr(index.upper, INT)[0]})", STR
-                if index.lower is not None and index.upper is None:
-                    low = index.lower
-                    if isinstance(low, ast.UnaryOp) and isinstance(low.op, ast.USub):
+                low, high = index.lower, index.upper
+                if low is None and high is not None:
+                    if self.negative(high):
+                        return f"(`{SL}.LeftChop` {base} {self.expr(high.operand, INT)[0]})", STR
+                    return f"(`{SL}.Left` {base} {self.expr(high, INT)[0]})", STR
+                if low is not None and high is None:
+                    if self.negative(low):
                         return f"(`{SL}.Right` {base} {self.expr(low.operand, INT)[0]})", STR
                     return f"(`{SL}.RightChop` {base} {self.expr(low, INT)[0]})", STR
-                if index.lower is not None and index.upper is not None:
-                    low, high = self.expr(index.lower, INT)[0], self.expr(index.upper, INT)[0]
-                    return f"(`{SL}.GetSubstring` {base} {low} (- {high} {low}))", STR
+                if low is not None and high is not None:
+                    start, end = self.expr(low, INT)[0], self.expr(high, INT)[0]
+                    if is_literal(start) and is_literal(end) and int(start) >= 0 and int(end) >= 0:
+                        return f"(`{SL}.GetSubstring` {base} {start} (- {end} {start}))", STR
+                    size = f"(`{SL}.Len` {base})"
+                    start, end = self.bound(low, size), self.bound(high, size)
+                    return f"(`{SL}.GetSubstring` {base} {start} (`{ML}.Max` (- {end} {start}) 0))", STR
                 return base, STR
             if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
                 return f"(`{SL}.Right` {base} {self.expr(index.operand, INT)[0]})", STR
             return f"(`{SL}.GetSubstring` {base} {self.expr(index, INT)[0]} 1)", STR
         raise self.fail(f"cannot index {bt}", node)
+
+    @staticmethod
+    def negative(node: ast.expr) -> bool:
+        """Whether a slice bound is written `-n` (counted from the end)."""
+        return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)
+
+    def bound(self, node: ast.expr, size: str) -> str:
+        """A slice bound as Python reads it: a negative one counts from the end, then it is kept in [0, size]."""
+        code, _ = self.expr(node, INT)
+        if is_literal(code):
+            value = int(code)
+            return f"(`{ML}.Min` {value} {size})" if value >= 0 else f"(`{ML}.Max` (+ {size} {value}) 0)"
+        picked = f"(select `bool` (< {code} 0) :`false` {code} :`true` (+ {code} {size}))"
+        return f"(`{ML}.Clamp` {picked} 0 {size})"
+
+    def array_slice(self, base: str, bt: T, index: ast.Slice, node: ast.AST) -> tuple[str, T]:
+        """`items[a:b]`: a new list, filled by a loop before the statement (a Blueprint array has no slice)."""
+        if index.step is not None:
+            raise self.fail("list slices with a step are not supported", node)
+        source = self.temp(bt, "sliced")
+        self.emit(self.wr(source, base))
+        size = f"(`{AL}.Array_Length` {self.rd(source)})"
+        low = self.bound(index.lower, size) if index.lower is not None else "0"
+        high = self.bound(index.upper, size) if index.upper is not None else size
+        result = self.temp(bt, "slice")
+        counter = self.uid("i")
+        self.emit(f"(`{AL}.Array_Clear` {self.rd(result)})")
+        self.emit(f"(for {counter} (range {low} {high})\n"
+                  f"  (`{AL}.Array_Add` {self.rd(result)} (`{AL}.Array_Get` {self.rd(source)} {counter})))")
+        return self.rd(result), bt
 
     # -- calls -------------------------------------------------------------------------------------------------
 
@@ -1403,6 +1555,8 @@ class Fn:
             code, t = self.expr(args[0], FLOAT)
             if t.k == "str":
                 return [(f"(`{SL}.Conv_StringToDouble` {code})", FLOAT)]
+            if t.k == "bool":
+                return [(f"(`{ML}.Conv_BoolToDouble` {code})", FLOAT)]
             return [(self.fit(code, t, FLOAT), FLOAT)]
         if name == "str":
             code, t = self.expr(args[0])
@@ -1412,6 +1566,16 @@ class Fn:
             return [(self.truthy(code, t), BOOL)]
         if name == "round":
             return self.simple(f"{ML}.Round", node, INT, [FLOAT])
+        if name == "reversed":
+            code, t = self.expr(args[0])
+            if t.k == "str":
+                return [(f"(`{SL}.Reverse` {code})", STR)]
+            if t.k != "array":
+                raise self.fail(f"reversed() of {t}", node)
+            hold = self.temp(t, "reversed")
+            self.emit(self.wr(hold, code))
+            self.emit(f"(`{AL}.Array_Reverse` {self.rd(hold)})")
+            return [(self.rd(hold), t)]
         if name == "Name":
             code, t = self.expr(args[0], NAME)
             return [(self.fit(code, t, NAME), NAME)]
@@ -1447,6 +1611,16 @@ class Fn:
             if want is None:
                 raise self.fail(f"{name}() needs a declared type", node)
             return [(self.empty(want), want)]
+        if name == "set" and args:
+            code, t = self.expr(args[0], want if want is not None and want.k == "set" else None)
+            if t.k == "set":
+                return [(code, t)]
+            if t.k != "array":
+                raise self.fail(f"set() of {t}", node)
+            hold = self.temp(T("set", a=t.a), "set")
+            self.emit(f"(`{SETL}.Set_Clear` {self.rd(hold)})")
+            self.emit(f"(`{SETL}.Set_AddItems` {self.rd(hold)} {code})")
+            return [(self.rd(hold), self.locals[hold])]
         if name == "list" and args:
             code, t = self.expr(args[0])
             if t.k == "set":
@@ -1532,9 +1706,14 @@ class Fn:
         comp = gen.generators[0]
         if name == "sum":
             (_, et), _, _ = self.capture(lambda: self.for_probe(comp, gen.elt))
+            element = gen.elt
+            if et.k == "bool":
+                # A sum of truth values counts the true ones.
+                et = INT
+                element = ast.copy_location(ast.Call(ast.Name("int", ast.Load()), [gen.elt], []), gen.elt)
             hold = self.temp(et if et.k in ("int", "float") else FLOAT, "sum")
             self.emit(self.wr(hold, "0.0" if self.locals[hold].k == "float" else "0"))
-            body: list[ast.stmt] = [ast.AugAssign(ast.Name(hold, ast.Store()), ast.Add(), gen.elt)]
+            body: list[ast.stmt] = [ast.AugAssign(ast.Name(hold, ast.Store()), ast.Add(), element)]
         else:
             hold = self.temp(BOOL, name)
             self.emit(self.wr(hold, "false" if name == "any" else "true"))
@@ -1676,12 +1855,19 @@ class Fn:
             self.emit(f"(bind ({value} {found}) (`{MAPL}.Map_Find` {base} {self.fit(key, kt, key_t)}))", False)
             return [(value, value_t), (found, BOOL)]
         if name == "update":
-            other, _ = self.expr(args[0], bt)
-            keys = self.uid("keys")
-            self.emit(f"(bind {keys} (`{MAPL}.Map_Keys` {other}))")
-            element, index, value, found = self.uid("e"), self.uid("i"), self.uid("v"), self.uid("f")
-            self.emit(f"(for ({element} {index}) {keys}\n  (bind ({value} {found}) (`{MAPL}.Map_Find` {other} "
-                      f"{element}))\n  (`{MAPL}.Map_Add` {base} {element} {value}))")
+            if args:
+                other, _ = self.expr(args[0], bt)
+                keys = self.uid("keys")
+                self.emit(f"(bind {keys} (`{MAPL}.Map_Keys` {other}))")
+                element, index, value, found = self.uid("e"), self.uid("i"), self.uid("v"), self.uid("f")
+                self.emit(f"(for ({element} {index}) {keys}\n  (bind ({value} {found}) (`{MAPL}.Map_Find` {other} "
+                          f"{element}))\n  (`{MAPL}.Map_Add` {base} {element} {value}))")
+            for keyword in node.keywords:
+                # update(name=value): the keyword's name is the (string) key.
+                if keyword.arg is None or key_t.k != "str":
+                    raise self.fail("dict.update(name=value) needs a dict with string keys", node)
+                value, vt = self.expr(keyword.value, value_t)
+                self.emit(f"(`{MAPL}.Map_Add` {base} {quote(keyword.arg)} {self.fit(value, vt, value_t)})")
             return []
         if name == "keys":
             return [(self.lift(f"(`{MAPL}.Map_Keys` {base})", bt), T("array", a=(key_t,)))]
@@ -1702,6 +1888,13 @@ class Fn:
         if name == "clear":
             self.emit(f"(`{SETL}.Set_Clear` {base})")
             return []
+        if name == "update":
+            for arg in node.args:
+                code, t = self.expr(arg, T("array", a=(item,)))
+                if t.k == "set":
+                    code = self.lift(f"(`{SETL}.Set_ToArray` {code})", t)
+                self.emit(f"(`{SETL}.Set_AddItems` {base} {code})")
+            return []
         raise self.fail(f"set.{name} is not supported", node)
 
     def str_method(self, base: str, name: str, node: ast.Call) -> list[tuple[str, T]]:
@@ -1709,8 +1902,25 @@ class Fn:
         if name in ("startswith", "endswith"):
             ref = STRING_METHODS[name][0]
             return [(f"(`{SL}.{ref}` {base} {args[0]} \"CaseSensitive\")", BOOL)]
+        if name == "strip":
+            return [(f"(`{SL}.TrimTrailing` (`{SL}.Trim` {base}))", STR)]
+        if name == "isdigit":
+            # True when there are characters and every one is a decimal digit (IsNumeric takes signs and points).
+            chars = self.temp(T("array", a=(STR,)), "chars")
+            digits = self.temp(BOOL, "digits")
+            element, index = self.uid("e"), self.uid("i")
+            self.emit(self.wr(chars, f"(`{SL}.GetCharacterArrayFromString` {base})"))
+            self.emit(self.wr(digits, f"(> (`{AL}.Array_Length` {self.rd(chars)}) 0)"))
+            self.emit(f"(for ({element} {index}) {self.rd(chars)}\n"
+                      f"  (if (not (`{SL}.Contains` \"0123456789\" {element} false false))\n"
+                      f"    {self.wr(digits, 'false')}))")
+            return [(self.rd(digits), BOOL)]
         if name == "split":
-            return [(f"(`{SL}.ParseIntoArray` {base} {args[0] if args else quote(' ')} false)", T("array", a=(STR,)))]
+            # Without a separator Python splits at runs of whitespace and drops the empty parts; here the
+            # separator is a space.
+            separator = args[0] if args else quote(" ")
+            cull = "false" if args else "true"
+            return [(f"(`{SL}.ParseIntoArray` {base} {separator} {cull})", T("array", a=(STR,)))]
         if name == "join":
             return [(f"(`{SL}.JoinStringArray` {args[0]} {base})", STR)]
         if name == "replace":

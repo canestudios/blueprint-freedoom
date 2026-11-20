@@ -88,9 +88,16 @@ async def ensure_structs():
         # Break and make nodes list the members in the struct's order: keep it the declared one.
         order = [v["name"] for v in await call_tool(STRUCTS + "ListVariables", struct=ref)]
         if order != wanted:
+            # From the last member up, each one goes just above the one after it; the tool refuses a move that
+            # changes nothing, so a member already in place stays.
             for index in range(len(wanted) - 2, -1, -1):
+                if order.index(wanted[index]) + 1 == order.index(wanted[index + 1]):
+                    continue
                 await call_tool(STRUCTS + "MoveVariable", struct=ref, variableName=wanted[index],
                                 relativeToName=wanted[index + 1], bAbove=True)
+                order = [v["name"] for v in await call_tool(STRUCTS + "ListVariables", struct=ref)]
+            if order != wanted:
+                report["errors"].append(item["path"] + ": members in the order " + ", ".join(order))
         for field in item["fields"]:
             if field.get("default") is not None:
                 await call_tool(STRUCTS + "SetVariableDefaultValue", struct=ref, variableName=field["name"],

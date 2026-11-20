@@ -42,14 +42,24 @@ is an object class here (`records.py`). Changing a member of a struct that sits 
 
 ## Statements and expressions
 
-Supported: assignment (also `a, b = f()` and `a, b = b, a`), `if`/`elif`/`else`, `for` over `range`, a list,
-`enumerate(list)`, a set, a dict, `d.items()`, `d.values()`; `while`, `break`, `continue`, `return`, `del d[k]`,
-augmented assignment, f-strings, conditional expressions, `and`/`or`/`not`, comparisons and `in`,
-`len abs min max int float str bool round`, `math.*`, list/dict/set/str methods (see `compile.py`),
-list comprehensions with one `for` (the target needs a declared type), `any`/`all`/`sum` over a generator.
+Supported: assignment (also `a, b = f()`, `a, b = b, a`, `a, b = (x, y) if c else (z, w)`, and a struct of the
+sources unpacked into its fields in order: `w, h, ox, oy = sprites[key]`), `if`/`elif`/`else`, `for` over
+`range`, a list, a tuple, a string (its characters), `enumerate(list[, start])`, a set, a dict, `d.items()`,
+`d.values()`; `while`, `break`, `continue`, `return`, `del d[k]`, augmented assignment, f-strings (format specs:
+`+`, `0<n>` digits, `d`, `.<n>f`), conditional expressions, `and`/`or`/`not`, comparisons, `is` (`is None`, or two
+objects), `in` (also `in range(a, b)`), `len abs min max int float str bool round reversed set list`, `math.*`,
+list/dict/set/str methods (see `compile.py`; `set.update`, `dict.update(name=value)`), slices of strings and
+lists (a list slice is a new list filled by a loop), `[*a, b]`, list and dict comprehensions with one `for` (the
+target needs a declared type), `any`/`all`/`sum` over a generator (a sum of truth values counts them), one value
+of a call that gives several (`slider_position(key)[1]`). A tuple of values is a list.
 
-Not supported: nested functions and lambdas, `try`, tuple values, slices of lists, `for a, b in list`
-(read the struct's fields in the body), `min`/`max` of a list (write the loop), generators.
+Not supported: nested functions and lambdas, `try`, tuple values (other than as lists), `for a, b in list` (read
+the struct's fields in the body), `min`/`max` of a list (write the loop), generators, slices with a step, `zip`.
+
+A few Python built-ins are close, not equal: `split()` without a separator splits at spaces only (not tabs and
+newlines), a zero-padded format counts digits without the sign, and number formats follow the current culture
+(the game formats no number that a culture would group or give another decimal mark, except in a culture whose
+decimal mark is not a point).
 
 A local's type is the type of its first assignment; annotate it when that is `None` or an empty container
 (`best: DoomMarine = None`, `found: list[int] = []`).
@@ -71,6 +81,7 @@ Helpers of the dialect:
 | `make(EngineStruct, Member=value)` | makes an engine struct |
 | `EEnum.Value` | an enum value (`EDrawDebugTrace.None_` for `None`) |
 | `d.find(key)` | `(value, found)` in one lookup |
+| `"Enter"` where a `Key` is expected | the key of that name (a Blueprint cannot make a key from a name at run time: write it as a literal) |
 
 Engine functions are looked up in the editor the first time (the DSL's `Schema`) and cached in
 `tools/api_cache.json`. Use `FindNodeReferences` to find an authored name:
@@ -112,6 +123,10 @@ python tools/build.py --all      # rewrite everything (after a struct or signatu
 A build stops a running Play-In-Editor session. `tools/ue_mcp.py py <file.py>` runs editor Python (Epic's
 `unreal` module; the value of the last expression is printed), which is how the tests and the benchmarks
 drive a Play-In-Editor session (`bench/blueprint_bench.py` shows the pattern).
+
+Default values of parameters are written at each call that leaves them out, in the caller's graph
+(`carry: Inventory = Inventory()` makes an empty struct there); a parameter that has no value (Python's `None`
+for a number or a struct) takes a value of its type that stands for it, said in the docstring (`math.inf`, `""`).
 
 ## Not there yet
 
