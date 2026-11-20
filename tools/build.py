@@ -1,0 +1,264 @@
+"""Build the Blueprint assets from the sources in Blueprints/doom.
+
+    python tools/build.py            translate, then create and compile the assets in the running editor
+    python tools/build.py --check    translate only (no editor needed once tools/api_cache.json is filled)
+    python tools/build.py --all      rewrite every function, changed or not
+
+The editor must be serving MCP (python tools/ue_mcp.py start).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pybp.api import Api  # noqa: E402
+from pybp.compile import Fn  # noqa: E402
+from pybp.model import EVENTS, Func, Program, SourceError  # noqa: E402
+from pybp.types import ROOT, T  # noqa: E402
+from ue_mcp import Client, McpError  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+SOURCES = REPO / "Blueprints" / "doom"
+OUT = REPO / "Saved" / "pybp"
+BASIC = {"int": "int", "float": "double", "bool": "bool", "str": "string", "name": "name", "byte": "byte",
+         "text": "text"}
+BASIC_STRUCTS = ("Vector", "Rotator", "Transform", "Vector2D", "LinearColor")
+
+
+def struct_field(prog: Program, name: str, t: T, default: str | None) -> dict:
+    container = {"array": "Array", "set": "Set", "map": "Map"}.get(t.k, "None")
+    inner = t.a[-1] if t.a else t
+    reg = prog.reg
+    field: dict = {"name": name, "container": container, "element": reg.spell(inner), "default": default}
+    if inner.k in BASIC:
+        field.update(kind="basic", type=BASIC[inner.k])
+    elif inner.k == "struct" and inner.n in BASIC_STRUCTS:
+        field.update(kind="basic", type=inner.n, element=inner.n)
+    elif inner.k == "struct":
+        path = reg.path(inner)
+        field.update(kind="struct", type=f"{path}.{inner.n}" if path.startswith("/") else f"/Script/Engine.{inner.n}")
+    else:
+        field.update(kind="object", type=inner.n)
+    return field
+
+
+def struct_order(prog: Program) -> list[str]:
+    """Structs with the ones they contain first."""
+    done: list[str] = []
+
+    def visit(name: str) -> None:
+        if name in done:
+            return
+        struct = prog.struct(name)
+        assert struct is not None
+        for f in struct.fields:
+            inner = f.type.a[-1] if f.type.a else f.type
+            if inner.k == "struct" and prog.struct(inner.n) is not None and inner.n != name:
+                visit(inner.n)
+        done.append(name)
+
+    for name in prog.reg.structs:
+        visit(name)
+    return done
+
+
+def class_order(prog: Program) -> list[str]:
+    done: list[str] = []
+
+    def visit(name: str) -> None:
+        cls = prog.cls(name)
+        if cls is None or name in done:
+            return
+        visit(cls.parent)
+        done.append(name)
+
+    for name in prog.reg.classes:
+        visit(name)
+    return done
+
+
+def module_order(prog: Program) -> list:
+    """Modules with the ones they import first (a module's tables may be built from another's)."""
+    done: list = []
+
+    def visit(module, seen: tuple = ()) -> None:
+        if module in done or module.name in seen:
+            return
+        for source, _ in module.imports.values():
+            if source in prog.modules:
+                visit(prog.modules[source], (*seen, module.name))
+        done.append(module)
+
+    for module in prog.modules.values():
+        visit(module)
+    return done
+
+
+def default_text(prog: Program, module, node) -> str | None:
+    if node is None:
+        return None
+    try:
+        value = prog.const(module, node)
+    except Exception:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def translate(prog: Program, api: Api) -> dict:
+    reg = prog.reg
+    plan: dict = {"blueprints": [], "structs": [], "signatures": [], "bodies": [], "class_paths": {}}
+    dsl_dir = OUT / "dsl"
+    dsl_dir.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+
+    for name in struct_order(prog):
+        struct = prog.struct(name)
+        assert struct is not None
+        plan["structs"].append({
+            "path": f"{ROOT}/structs/{name}",
+            "fields": [struct_field(prog, f.name, f.type, default_text(prog, struct.module, f.default))
+                       for f in struct.fields],
+        })
+
+    def blueprint(path: str, parent: str, variables: list[dict], functions: list[Func]) -> None:
+        plan["blueprints"].append({"path": path, "parent": parent, "variables": variables,
+                                   "functions": [f.name for f in functions]})
+        plan["class_paths"][path.rsplit("/", 1)[-1]] = path
+        if not functions:
+            return
+        asset_dir = dsl_dir / path.rsplit("/", 1)[-1]
+        asset_dir.mkdir(exist_ok=True)
+        signatures = []
+        for fn in functions:
+            compiler = Fn(prog, api, fn)
+            signatures.append(compiler.signature(with_locals=False) + ")")
+            try:
+                body = compiler.compile()
+            except SourceError as exc:
+                errors.append(str(exc))
+                continue
+            file = asset_dir / f"{fn.name}.dsl"
+            file.write_text(body, encoding="utf-8")
+            plan["bodies"].append({"asset": path, "scope": "", "file": str(file), "label": f"{path}.{fn.name}",
+                                   "hash": hashlib.sha256(body.encode()).hexdigest()})
+        file = asset_dir / "_signatures.dsl"
+        file.write_text("\n".join(signatures), encoding="utf-8")
+        plan["signatures"].append({"asset": path, "scope": "", "file": str(file), "label": f"{path} signatures",
+                                   "hash": hashlib.sha256("\n".join(signatures).encode()).hexdigest()})
+
+    # Globals live on the game instance; tables are the class defaults of a data class per module.
+    global_vars = [
+        {"name": f"{module.name}_{name}", "type": reg.spell(t)}
+        for module in prog.modules.values() for name, (t, _) in module.globals.items()
+    ]
+    blueprint(f"{ROOT}/DoomGlobals", "GameInstance", global_vars, [])
+    inits = [m for m in module_order(prog) if "init_tables" in m.funcs]
+    file = dsl_dir / "DoomGlobals_events.dsl"
+    calls = "\n".join(f"  (`{ROOT}/{m.name}.init_tables`)" for m in inits)
+    text = f"(event `self.ReceiveInit`\n{calls or '  _'})"
+    file.write_text(text, encoding="utf-8")
+    plan["bodies"].append({"asset": f"{ROOT}/DoomGlobals", "scope": "", "file": str(file),
+                           "label": f"{ROOT}/DoomGlobals events", "hash": hashlib.sha256(text.encode()).hexdigest()})
+    for module in prog.modules.values():
+        if module.funcs:
+            blueprint(f"{ROOT}/{module.name}", "BlueprintFunctionLibrary", [], list(module.funcs.values()))
+    for name in class_order(prog):
+        cls = prog.cls(name)
+        assert cls is not None
+        components = {c[0] for c in cls.components}
+        variables = [
+            {"name": v.name, "type": reg.spell(v.type), "rep": v.rep}
+            for v in cls.fields.values() if v.name not in components
+        ]
+        blueprint(f"{ROOT}/{name}", cls.parent, variables, list(cls.methods.values()))
+        events = []
+        for method in cls.methods.values():
+            if method.name in EVENTS:
+                event, names = EVENTS[method.name]
+                args = " ".join(f":`{p.name}` {n}" for p, n in zip(method.params, names, strict=False))
+                params = f" (params {' '.join(f'({n})' for n in names)})" if names else ""
+                events.append(f"(event `{event}`{params}\n  (`self.{method.name}`{' ' if args else ''}{args}))")
+            if method.name == "post_init" and prog.engine_parent(name) not in ("ActorComponent", "Object"):
+                events.append("(fn `UserConstructionScript`\n  (`self.post_init`))")
+        if events:
+            file = dsl_dir / name / "_events.dsl"
+            file.write_text("\n".join(events), encoding="utf-8")
+            plan["bodies"].append({"asset": f"{ROOT}/{name}", "scope": "", "file": str(file),
+                                   "label": f"{ROOT}/{name} events",
+                                   "hash": hashlib.sha256("\n".join(events).encode()).hexdigest()})
+    api.save()
+    plan["errors"] = errors
+    return plan
+
+
+def run_phase(client: Client, phase: str, plan_file: Path, args: list[str]) -> dict:
+    template = (Path(__file__).parent / "pybp" / "apply_editor.py").read_text(encoding="utf-8")
+    header = f"PLAN = {str(plan_file)!r}\nPHASE = {phase!r}\nARGS = {args!r}\n"
+    text = client.python(header + template)
+    return json.loads(text) if isinstance(text, str) else text
+
+
+def main(argv: list[str]) -> int:
+    prog = Program()
+    api = Api()
+    try:
+        prog.load(SOURCES)
+        plan = translate(prog, api)
+    except SourceError as exc:
+        print("ERROR", exc)
+        return 1
+    OUT.mkdir(parents=True, exist_ok=True)
+    plan_file = OUT / "plan.json"
+    for error in plan["errors"]:
+        print("ERROR", error)
+    print(f"{len(plan['structs'])} structs, {len(plan['blueprints'])} blueprints, {len(plan['bodies'])} functions")
+    if plan["errors"] or "--check" in argv:
+        return 1 if plan["errors"] else 0
+
+    # Only what changed since the last build is written again; a changed signature rewrites every caller.
+    state_file = OUT / "state.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() and "--all" not in argv else {}
+    sig_changed = any(state.get(s["label"]) != s["hash"] for s in plan["signatures"])
+    full = dict(plan)
+    if not sig_changed:
+        plan["signatures"] = []
+        plan["bodies"] = [b for b in plan["bodies"] if state.get(b["label"]) != b["hash"]]
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    client = Client()
+    failed = False
+    phases = ["assets", "signatures", "bodies", "compile", "save"] if sig_changed or "--all" in argv else [
+        "bodies", "compile", "save"]
+    if "--assets" in argv and "assets" not in phases:
+        phases.insert(0, "assets")
+    for phase in phases:
+        try:
+            report = run_phase(client, phase, plan_file, [])
+        except McpError as exc:
+            print(f"{phase}: FAILED\n{exc}")
+            return 1
+        for error in report["errors"]:
+            print(f"{phase}: {error}")
+        print(f"{phase}: {len(report['done'])} done, {len(report['errors'])} problems")
+        if phase in ("signatures", "bodies"):
+            done = set(report["done"])
+            for item in full["signatures" if phase == "signatures" else "bodies"]:
+                if item["label"] in done:
+                    state[item["label"]] = item["hash"]
+                elif phase == "bodies" and sig_changed:
+                    state.pop(item["label"], None)
+        failed = failed or bool(report["errors"])
+        if failed and phase in ("assets", "signatures"):
+            break
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

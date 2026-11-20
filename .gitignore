@@ -1,0 +1,18 @@
+# Unreal
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+/Content/Developers/
+/Content/Collections/
+.vs/
+.vscode/
+__pycache__/
+*.pyc
+
+# Doom data is never committed: everything copied or baked from the unrealpy-freedoom import
+/Content/DoomLocal/
+/Content/FreedoomLocal/
+/Data/
+*.wad
+*.WAD

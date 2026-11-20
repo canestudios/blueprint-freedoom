@@ -1,0 +1,185 @@
+# Runs inside the editor (the MCP's execute_python): applies one phase of the build plan.
+# build.py prepends `PLAN`, `PHASE` and `ARGS`; `unreal`, `asyncio` and `call_tool` are provided by the tool.
+import json
+
+BEL = unreal.BlueprintEditorLibrary
+EAL = unreal.EditorAssetLibrary
+STRUCTS = "EditorToolset.UserDefinedStructToolset."
+DSL = "BlueprintToolsets.BlueprintDslToolset."
+BASIC = {"int": "int", "float": "double", "bool": "bool", "str": "string", "name": "name", "byte": "byte",
+         "text": "text"}
+BASIC_STRUCTS = ("Vector", "Rotator", "Transform", "Vector2D", "LinearColor")
+
+with open(PLAN, encoding="utf-8") as handle:
+    plan = json.load(handle)
+report = {"errors": [], "done": []}
+
+
+def asset_ref(path):
+    return path + "." + path.rsplit("/", 1)[-1]
+
+
+def engine_class(name):
+    found = getattr(unreal, name, None)
+    if found is None:
+        raise RuntimeError("no engine class " + name)
+    return found.static_class()
+
+
+def class_of(name):
+    """The UClass a source name stands for: a Blueprint of the plan, else an engine class."""
+    if name in plan["class_paths"]:
+        path = plan["class_paths"][name]
+        return unreal.load_object(None, asset_ref(path) + "_C")
+    return engine_class(name)
+
+
+def blueprint(path):
+    return unreal.load_asset(path)
+
+
+async def ensure_blueprints():
+    for item in plan["blueprints"]:
+        if not EAL.does_asset_exist(item["path"]):
+            created = BEL.create_blueprint_asset_with_parent(item["path"], class_of(item["parent"]))
+            if created is None:
+                report["errors"].append("could not create " + item["path"])
+                continue
+            BEL.compile_blueprint(created)
+            report["done"].append("created " + item["path"])
+        await asyncio.sleep(0)
+
+
+async def ensure_structs():
+    for item in plan["structs"]:
+        folder, name = item["path"].rsplit("/", 1)
+        if not EAL.does_asset_exist(item["path"]):
+            await call_tool(STRUCTS + "Create", folderPath=folder, assetName=name)
+            report["done"].append("created " + item["path"])
+        ref = {"refPath": asset_ref(item["path"])}
+        existing = await call_tool(STRUCTS + "ListVariables", struct=ref)
+        have = {v["name"]: v for v in existing}
+        wanted = [f["name"] for f in item["fields"]]
+        for field in item["fields"]:
+            current = have.get(field["name"])
+            if current is not None and (
+                current["elementType"] != field["element"] or current["containerType"] != field["container"]
+            ):
+                await call_tool(STRUCTS + "RemoveVariable", struct=ref, variableName=field["name"])
+                current = None
+            if current is None:
+                spec = {"name": field["name"], "containerType": field["container"]}
+                if field["kind"] == "basic":
+                    await call_tool(STRUCTS + "AddVariable", struct=ref, typeName=field["type"], spec=spec)
+                elif field["kind"] == "struct":
+                    target = {"refPath": field["type"]}
+                    await call_tool(STRUCTS + "AddStructVariable", struct=ref, structType=target, spec=spec)
+                else:
+                    target = {"refPath": class_of(field["type"]).get_path_name()}
+                    await call_tool(STRUCTS + "AddObjectVariable", struct=ref, objectClass=target, spec=spec)
+        for name in have:
+            if name not in wanted:
+                await call_tool(STRUCTS + "RemoveVariable", struct=ref, variableName=name)
+        # Break and make nodes list the members in the struct's order: keep it the declared one.
+        order = [v["name"] for v in await call_tool(STRUCTS + "ListVariables", struct=ref)]
+        if order != wanted:
+            for index in range(len(wanted) - 2, -1, -1):
+                await call_tool(STRUCTS + "MoveVariable", struct=ref, variableName=wanted[index],
+                                relativeToName=wanted[index + 1], bAbove=True)
+        for field in item["fields"]:
+            if field.get("default") is not None:
+                await call_tool(STRUCTS + "SetVariableDefaultValue", struct=ref, variableName=field["name"],
+                                defaultValue=field["default"])
+        await asyncio.sleep(0)
+
+
+async def ensure_members():
+    replication = {"": unreal.BlueprintVariableReplication.NONE,
+                   "replicated": unreal.BlueprintVariableReplication.REPLICATED,
+                   "notify": unreal.BlueprintVariableReplication.REP_NOTIFY}
+    for item in plan["blueprints"]:
+        bp = blueprint(item["path"])
+        have = {str(n) for n in BEL.list_member_variable_names(bp)}
+        for var in item["variables"]:
+            pin = BEL.pin_type_from_text(var["type"])
+            if pin is None:
+                report["errors"].append(item["path"] + "." + var["name"] + ": no pin type " + var["type"])
+                continue
+            if var["name"] not in have:
+                if not BEL.add_member_variable(bp, var["name"], pin):
+                    report["errors"].append(item["path"] + ": could not add variable " + var["name"])
+                    continue
+            elif BEL.pin_type_to_text(BEL.get_member_variable_type(bp, var["name"])) != var["type"]:
+                BEL.change_member_variable_type(bp, var["name"], pin)
+            if var.get("rep") is not None and BEL.get_blueprint_variable_replication(bp, var["name"]) != replication[
+                var["rep"]
+            ]:
+                BEL.set_blueprint_variable_replication(bp, var["name"], replication[var["rep"]])
+        for name in item["functions"]:
+            if BEL.find_graph(bp, name) is None:
+                BEL.add_function_graph(bp, name)
+        BEL.compile_blueprint(bp)
+        await asyncio.sleep(0)
+
+
+async def write(asset, dsl, scope, label):
+    try:
+        result = await call_tool(DSL + "Write", assetPath=asset_ref(asset), dsl=dsl, scope=scope)
+        for warning in result.get("warnings", []):
+            if "is not in the written text" not in warning:
+                report["errors"].append(label + ": warning: " + warning)
+        return True
+    except Exception as exc:
+        report["errors"].append(label + ": " + str(exc))
+        return False
+
+
+async def write_documents(key):
+    """Write the DSL documents plan[key] names: [{asset, scope, file, label}]."""
+    for item in plan[key]:
+        if ARGS and item["asset"] not in ARGS:
+            continue
+        with open(item["file"], encoding="utf-8") as handle:
+            dsl = handle.read()
+        if await write(item["asset"], dsl, item.get("scope", ""), item["label"]):
+            report["done"].append(item["label"])
+        await asyncio.sleep(0)
+
+
+def compile_errors(bp):
+    found = []
+    BEL.compile_blueprint(bp)
+    for graph in BEL.list_graphs(bp):
+        editor = unreal.BlueprintGraphEditor.get_graph_editor(graph)
+        for node in editor.list_nodes_with_errors():
+            message = " ".join(str(node.get_editor_property("ErrorMsg")).split())
+            found.append("[" + str(graph.get_name()) + '] "' + str(BEL.get_node_title(node)) + '": ' + message)
+    return found
+
+
+async def compile_all():
+    for _ in range(2):  # twice: a Blueprint compiled before the ones it calls picks their changes up
+        for item in plan["blueprints"]:
+            BEL.compile_blueprint(blueprint(item["path"]))
+            await asyncio.sleep(0)
+    for item in plan["blueprints"]:
+        for error in compile_errors(blueprint(item["path"])):
+            report["errors"].append(item["path"] + ": " + error)
+        await asyncio.sleep(0)
+
+
+if PHASE == "assets":
+    await ensure_blueprints()
+    await ensure_structs()
+    await ensure_members()
+elif PHASE == "signatures":
+    await write_documents("signatures")
+    for item in plan["blueprints"]:
+        BEL.compile_blueprint(blueprint(item["path"]))
+elif PHASE == "bodies":
+    await write_documents("bodies")
+elif PHASE == "compile":
+    await compile_all()
+elif PHASE == "save":
+    EAL.save_directory("/Game/DoomBP", only_if_is_dirty=True, recursive=True)
+json.dumps(report)

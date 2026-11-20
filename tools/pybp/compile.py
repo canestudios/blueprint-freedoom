@@ -1,0 +1,1516 @@
+"""One Python function to one Blueprint function, as Graph DSL text.
+
+Every Python local is a Blueprint local variable and every expression a tree of pure nodes, so a function reads
+and runs in the same order as its source. Calls to Blueprint functions and to engine functions with an exec pin
+are lifted out, in evaluation order, into statements before the one that uses their result.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+from typing import Any
+
+from .api import Api, Schema
+from .model import Cls, Func, Module, NotConst, Program, SourceError
+from .types import ANY, BOOL, FLOAT, INT, NAME, ROOT, STR, VOID, T
+
+ML = "KismetMathLibrary"
+SL = "KismetStringLibrary"
+AL = "KismetArrayLibrary"
+MAPL = "BlueprintMapLibrary"
+SETL = "BlueprintSetLibrary"
+SYS = "KismetSystemLibrary"
+
+MATH = {
+    "sqrt": f"{ML}.Sqrt", "hypot": f"{ML}.Hypotenuse", "cos": f"{ML}.Cos", "sin": f"{ML}.Sin", "tan": f"{ML}.Tan",
+    "atan2": f"{ML}.Atan2", "acos": f"{ML}.Acos", "asin": f"{ML}.Asin", "atan": f"{ML}.Atan",
+    "radians": f"{ML}.DegreesToRadians", "degrees": f"{ML}.RadiansToDegrees", "floor": f"{ML}.FFloor",
+    "ceil": f"{ML}.FCeil", "exp": f"{ML}.Exp", "log": f"{ML}.Loge", "pow": f"{ML}.MultiplyMultiply_FloatFloat",
+}
+MATH_INT = {"floor", "ceil"}
+STRING_METHODS = {
+    "startswith": ("StartsWith", BOOL), "endswith": ("EndsWith", BOOL), "upper": ("ToUpper", STR),
+    "lower": ("ToLower", STR), "strip": ("TrimTrailing", STR), "isdigit": ("IsNumeric", BOOL),
+    "find": ("FindSubstring", INT), "replace": ("Replace", STR),
+}
+
+
+def quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def number(value: float) -> str:
+    if math.isinf(value):
+        return "3.4e38" if value > 0 else "-3.4e38"
+    text = repr(float(value))
+    return text if any(c in text for c in ".e") else text + ".0"
+
+
+def is_literal(code: str) -> bool:
+    return code.lstrip("-").replace(".", "", 1).isdigit()
+
+
+def continues(stmts: list[ast.stmt]) -> bool:
+    """Whether a `continue` of the enclosing loop may run in these statements."""
+    for s in stmts:
+        if isinstance(s, ast.Continue):
+            return True
+        if isinstance(s, ast.If) and (continues(s.body) or continues(s.orelse)):
+            return True
+    return False
+
+
+def without_continue(stmts: list[ast.stmt], rest: list[ast.stmt]) -> list[ast.stmt]:
+    """`stmts` then `rest`, rewritten so that no `continue` is left: what a continue skipped moves into the
+    branches that did not continue."""
+    if not stmts:
+        return rest
+    head, tail = stmts[0], stmts[1:]
+    if isinstance(head, ast.Continue):
+        return []
+    if isinstance(head, (ast.Return, ast.Break)):
+        return [head]
+    if isinstance(head, ast.If) and continues([head]):
+        after = without_continue(tail, rest)
+        new = ast.If(head.test, without_continue(head.body, after), without_continue(head.orelse, after))
+        return [ast.copy_location(new, head)]
+    return [head, *without_continue(tail, rest)]
+
+
+class Fn:
+    def __init__(self, prog: Program, api: Api, fn: Func) -> None:
+        self.p, self.api, self.fn = prog, api, fn
+        self.mod: Module = fn.module
+        self.cls: Cls | None = fn.cls
+        self.params = {v.name: v.type for v in fn.params}
+        self.locals: dict[str, T] = {}
+        self.wires: dict[str, tuple[str, T]] = {}
+        self.pre: list[tuple[str, bool]] = []
+        self.unsafe = False
+        self.count = 0
+        self.shadow = self.assigned_params()
+        self.breaks: dict[tuple[str, str], list[str]] = {}
+        self.empties: dict[T, str] = {}
+
+    # -- helpers ---------------------------------------------------------------------------------------------
+
+    def fail(self, message: str, node: ast.AST | None = None) -> SourceError:
+        return SourceError(f"{self.fn.name}: {message}", node, self.mod.file)
+
+    def assigned_params(self) -> set[str]:
+        found: set[str] = set()
+        for node in ast.walk(self.fn.node):
+            targets: list[ast.AST] = []
+            if isinstance(node, ast.Assign):
+                targets = list(node.targets)
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.For)):
+                targets = [node.target]
+            for target in targets:
+                for name in ast.walk(target):
+                    if isinstance(name, ast.Name) and name.id in self.params and isinstance(name.ctx, ast.Store):
+                        found.add(name.id)
+        return found
+
+    def uid(self, prefix: str) -> str:
+        self.count += 1
+        return f"_{prefix}{self.count}"
+
+    def temp(self, t: T, hint: str = "t") -> str:
+        """A new local variable; returns its name."""
+        if t.k in ("any", "void", "tuple"):
+            raise self.fail(f"cannot hold a value of unknown type ({t}) in a temporary")
+        self.count += 1
+        name = f"{hint}_{self.count}"
+        self.locals[name] = t
+        return name
+
+    def empty(self, t: T) -> str:
+        """An empty container of type `t`: a local nothing writes."""
+        if t not in self.empties:
+            self.empties[t] = self.temp(t, "empty")
+        return self.rd(self.empties[t])
+
+    @staticmethod
+    def rd(name: str) -> str:
+        return f"(`local.{name}`)"
+
+    @staticmethod
+    def wr(name: str, code: str) -> str:
+        return f"(set `local.{name}` {code})"
+
+    def emit(self, code: str, impure: bool = True) -> None:
+        self.pre.append((code, impure))
+
+    def capture(self, work: Any) -> tuple[Any, list[tuple[str, bool]], bool]:
+        saved_pre, saved_unsafe, saved_breaks = self.pre, self.unsafe, dict(self.breaks)
+        self.pre, self.unsafe = [], False
+        try:
+            result = work()
+            return result, self.pre, self.unsafe
+        finally:
+            # What was bound inside may end up in a branch: nothing outside may reuse it.
+            self.pre, self.unsafe, self.breaks = saved_pre, saved_unsafe or self.unsafe, saved_breaks
+
+    def path(self, t: T) -> str:
+        return self.p.reg.path(t)
+
+    def spell(self, t: T) -> str:
+        return self.p.reg.spell(t)
+
+    def fit(self, code: str, have: T, want: T | None) -> str:
+        """`code` made to fit a pin of type `want`."""
+        if want is None or have == want:
+            return code
+        if want.k == "float" and have.k == "int":
+            return code + ".0" if is_literal(code) else f"(`{ML}.Conv_IntToDouble` {code})"
+        if want.k == "str" and have.k == "name":
+            return f"(`{SL}.Conv_NameToString` {code})"
+        if want.k == "name" and have.k == "str" and not code.startswith('"'):
+            return f"(`{SL}.Conv_StringToName` {code})"
+        return code
+
+    def truthy(self, code: str, t: T) -> str:
+        if t.k == "bool":
+            return code
+        if t.k in ("int", "byte"):
+            return f"(!= {code} 0)"
+        if t.k == "float":
+            return f"(!= {code} 0.0)"
+        if t.k == "str":
+            return f"(not (`{SL}.IsEmpty` {code}))"
+        if t.k == "array":
+            return f"(> (`{AL}.Array_Length` {code}) 0)"
+        if t.k == "map":
+            return f"(> (`{MAPL}.Map_Length` {code}) 0)"
+        if t.k == "set":
+            return f"(> (`{SETL}.Set_Length` {code}) 0)"
+        if t.k in ("object", "class", "any"):
+            return f"(`{SYS}.IsValid` {code})"
+        raise self.fail(f"no truth value for {t}")
+
+    # -- the function ------------------------------------------------------------------------------------------
+
+    def compile(self) -> str:
+        body: list[str] = []
+        for name in sorted(self.shadow):
+            self.locals[name + "_v"] = self.params[name]
+            body.append(self.wr(name + "_v", name))
+        body += self.block(self.fn.node.body)
+        return "\n".join([self.signature(), *("  " + line for chunk in body for line in chunk.split("\n"))]) + ")"
+
+    def signature(self, with_locals: bool = True) -> str:
+        fn = self.fn
+        lines = [f"(fn `{fn.name}`"]
+        params = " ".join(f"({v.name} :type {quote(self.spell(v.type) + self.byref(v.type))})" for v in fn.params)
+        lines.append(f"  (params{' ' if params else ''}{params})")
+        if fn.returns:
+            names = ["ret"] if len(fn.returns) == 1 else [f"ret{i}" for i in range(len(fn.returns))]
+            outs = " ".join(f"({n} :type {quote(self.spell(t))})" for n, t in zip(names, fn.returns, strict=True))
+            lines.append(f"  (returns {outs})")
+        else:
+            lines.append("  (returns)")
+        if with_locals:
+            items = " ".join(f"({n} :type {quote(self.spell(t))})" for n, t in self.locals.items())
+            lines.append(f"  (locals{' ' if items else ''}{items})")
+        return "\n".join(lines)
+
+    @staticmethod
+    def byref(t: T) -> str:
+        return " (by ref)" if t.k in ("array", "map", "set") else ""
+
+    # -- statements --------------------------------------------------------------------------------------------
+
+    def block(self, stmts: list[ast.stmt]) -> list[str]:
+        out: list[str] = []
+        for s in stmts:
+            out += self.stmt(s)
+        return out
+
+    def stmt(self, s: ast.stmt) -> list[str]:
+        saved, self.pre = self.pre, []
+        self.breaks = {}
+        try:
+            tail = self.statement(s)
+            return [code for code, _ in self.pre] + tail
+        except SyntaxError as exc:
+            raise self.fail(str(exc), s) from None
+        finally:
+            self.pre = saved
+
+    def statement(self, s: ast.stmt) -> list[str]:
+        if isinstance(s, ast.Expr):
+            if not isinstance(s.value, ast.Constant):
+                self.expr(s.value)
+            return []
+        if isinstance(s, (ast.Pass, ast.Assert, ast.Global, ast.Import, ast.ImportFrom)):
+            return []
+        if isinstance(s, ast.AnnAssign):
+            if not isinstance(s.target, ast.Name):
+                raise self.fail("only names can be declared", s)
+            declared = self.p.reg.parse(s.annotation)
+            self.declare(s.target.id, declared, s)
+            if s.value is None:
+                return []
+            return self.assign(s.target, s.value, declared)
+        if isinstance(s, ast.Assign):
+            out: list[str] = []
+            for target in s.targets:
+                out += self.assign(target, s.value, None)
+            return out
+        if isinstance(s, ast.AugAssign):
+            value = ast.BinOp(self.load(s.target), s.op, s.value)
+            return self.assign(s.target, ast.copy_location(value, s), None)
+        if isinstance(s, ast.If):
+            return self.if_(s)
+        if isinstance(s, ast.For):
+            return self.for_(s)
+        if isinstance(s, ast.While):
+            return self.while_(s)
+        if isinstance(s, ast.Break):
+            return ["(break)"]
+        if isinstance(s, ast.Continue):
+            raise self.fail("continue outside a loop body", s)
+        if isinstance(s, ast.Return):
+            return self.return_(s)
+        if isinstance(s, ast.Raise):
+            text = ast.unparse(s.exc) if s.exc is not None else "error"
+            return [f"(`{SYS}.PrintString` :`InString` {quote(text)})", self.default_return()]
+        if isinstance(s, ast.Delete):
+            out = []
+            for target in s.targets:
+                if not isinstance(target, ast.Subscript):
+                    raise self.fail("del needs container[key]", s)
+                base, bt = self.expr(target.value)
+                key, _ = self.expr(target.slice, bt.a[0] if bt.k == "map" else INT)
+                ref = f"{MAPL}.Map_Remove" if bt.k == "map" else f"{AL}.Array_Remove"
+                out.append(f"(`{ref}` {base} {key})")
+            return out
+        raise self.fail(f"unsupported statement {type(s).__name__}", s)
+
+    @staticmethod
+    def load(target: ast.AST) -> ast.expr:
+        copy = ast.parse(ast.unparse(target), mode="eval").body
+        return ast.copy_location(copy, target)
+
+    def declare(self, name: str, t: T, node: ast.AST | None = None) -> None:
+        if name in self.params and name not in self.shadow:
+            raise self.fail(f"{name} is a parameter", node)
+        if name in self.shadow:
+            return
+        known = self.locals.get(name)
+        if known is not None and known != t and t.k != "any":
+            if {known.k, t.k} == {"int", "float"}:
+                return
+            raise self.fail(f"local {name} is {known}, not {t}", node)
+        if known is None:
+            if t.k in ("any", "void", "tuple"):
+                raise self.fail(f"local {name} needs a type annotation", node)
+            self.locals[name] = t
+
+    def local_name(self, name: str) -> str:
+        return name + "_v" if name in self.shadow else name
+
+    def default_return(self) -> str:
+        return "(return)"
+
+    def return_(self, s: ast.Return) -> list[str]:
+        returns = self.fn.returns
+        if s.value is None:
+            return ["(return)"]
+        values = s.value.elts if isinstance(s.value, ast.Tuple) and len(returns) > 1 else [s.value]
+        if len(values) != len(returns):
+            if len(returns) > 1 and isinstance(s.value, ast.Call):
+                outs = self.outputs(s.value)
+                if outs is not None and len(outs) == len(returns):
+                    return [f"(return {' '.join(self.fit(c, t, w) for (c, t), w in zip(outs, returns, strict=True))})"]
+            raise self.fail(f"returns {len(values)} values, declared {len(returns)}", s)
+        codes = []
+        for value, want in zip(values, returns, strict=True):
+            code, have = self.expr(value, want)
+            codes.append(self.fit(code, have, want))
+        return [f"(return {' '.join(codes)})"]
+
+    def if_(self, s: ast.If) -> list[str]:
+        test = self.cond(s.test)
+        body = self.block(s.body)
+        orelse = self.orelse(s.orelse)
+        if not body:
+            if not orelse:
+                return []
+            test, body, orelse = f"(not {test})", self.block(s.orelse), []
+        lines = [f"(if {test}", *self.indent(body)]
+        if orelse:
+            lines += self.indent(orelse)
+        lines[-1] += ")"
+        return ["\n".join(lines)]
+
+    def orelse(self, stmts: list[ast.stmt]) -> list[str]:
+        if not stmts:
+            return []
+        if len(stmts) == 1 and isinstance(stmts[0], ast.If):
+            inner = stmts[0]
+            test, pre, _ = self.capture(lambda: self.cond(inner.test))
+            if not any(impure for _, impure in pre):
+                self.pre += pre
+                body = self.block(inner.body) or ["_"]
+                lines = [f"(elif {test}", *self.indent(body), *self.indent(self.orelse(inner.orelse))]
+                lines[-1] += ")"
+                return ["\n".join(lines)]
+        body = self.block(stmts)
+        if not body:
+            return []
+        lines = ["(else", *self.indent(body)]
+        lines[-1] += ")"
+        return ["\n".join(lines)]
+
+    @staticmethod
+    def indent(lines: list[str]) -> list[str]:
+        return ["  " + line for chunk in lines for line in chunk.split("\n")]
+
+    def loop(self, head: str, first: list[str], body: list[ast.stmt], last: list[str] | None = None) -> list[str]:
+        saved = dict(self.wires)
+        code = first + self.block(without_continue(body, [])) + (last or [])
+        self.wires = {k: v for k, v in self.wires.items() if k in saved}
+        lines = [head, *self.indent(code or ["_"])]
+        lines[-1] += ")"
+        return ["\n".join(lines)]
+
+    def while_(self, s: ast.While) -> list[str]:
+        test, pre, _ = self.capture(lambda: self.cond(s.test))
+        if not any(impure for _, impure in pre):
+            self.pre += pre
+            return self.loop(f"(while {test}", [], s.body)
+        # The condition runs statements: it is computed into a flag before the loop and at the end of each turn.
+        if continues(s.body) and any(isinstance(n, ast.Break) for n in ast.walk(s)):
+            pass
+        flag = self.temp(BOOL, "loop")
+        again = [code for code, _ in pre] + [self.wr(flag, test)]
+        self.pre += [(code, True) for code in again]
+        return self.loop(f"(while {self.rd(flag)}", [], s.body, again)
+
+    def for_(self, s: ast.For) -> list[str]:
+        it = s.iter
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range":
+            return self.for_range(s, it)
+        index_name = None
+        target = s.target
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "enumerate":
+            if not (isinstance(target, ast.Tuple) and len(target.elts) == 2):
+                raise self.fail("enumerate needs `for index, item in`", s)
+            index_node, target = target.elts
+            assert isinstance(index_node, ast.Name)
+            index_name, it = index_node.id, it.args[0]
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and it.func.attr in (
+            "items", "keys", "values"
+        ):
+            return self.for_map(s, it.func.value, it.func.attr)
+        code, t = self.expr(it)
+        if t.k == "map":
+            return self.for_map(s, it, "keys")
+        if t.k == "set":
+            code, t = f"(`{SETL}.Set_ToArray` {code})", T("array", a=t.a)
+            code = self.lift(code, t)
+        if t.k != "array":
+            raise self.fail(f"cannot iterate over {t}", s)
+        if not isinstance(target, ast.Name):
+            raise self.fail("the loop variable must be one name (read a struct's fields in the body)", s)
+        element, index = self.uid("e"), self.uid("i")
+        self.declare(target.id, t.a[0], s)
+        first = [self.wr(self.local_name(target.id), element)]
+        if index_name is not None:
+            self.wires[index_name] = (index, INT)
+        return self.loop(f"(for ({element} {index}) {code}", first, s.body)
+
+    def for_range(self, s: ast.For, it: ast.Call) -> list[str]:
+        if not isinstance(s.target, ast.Name):
+            raise self.fail("range needs one loop variable", s)
+        args = [self.expr(a, INT)[0] for a in it.args]
+        if len(args) == 3:
+            # A step other than one: a counted while loop.
+            name = s.target.id
+            self.declare(name, INT, s)
+            step_value = self.p.const(self.mod, it.args[2])
+            compare = "<" if step_value > 0 else ">"
+            self.emit(self.wr(name, args[0]))
+            bump = [self.wr(name, f"(+ {self.rd(name)} {args[2]})")]
+            return self.loop(f"(while ({compare} {self.rd(name)} {args[1]})", [], s.body, bump)
+        wire = self.uid("i")
+        self.wires[s.target.id] = (wire, INT)
+        bounds = f"(range {args[0]})" if len(args) == 1 else f"(range {args[0]} {args[1]})"
+        return self.loop(f"(for {wire} {bounds}", [], s.body)
+
+    def for_map(self, s: ast.For, source: ast.expr, mode: str) -> list[str]:
+        code, t = self.expr(source)
+        if t.k != "map":
+            raise self.fail(f".{mode}() needs a map, not {t}", s)
+        key_t, value_t = t.a
+        target = s.target
+        if mode == "values":
+            if not isinstance(target, ast.Name):
+                raise self.fail("values() needs one loop variable", s)
+            values = self.uid("values")
+            self.emit(f"(bind {values} (`{MAPL}.Map_Values` {code}))")
+            element, index = self.uid("e"), self.uid("i")
+            self.declare(target.id, value_t, s)
+            return self.loop(f"(for ({element} {index}) {values}", [self.wr(self.local_name(target.id), element)],
+                             s.body)
+        keys = self.uid("keys")
+        self.emit(f"(bind {keys} (`{MAPL}.Map_Keys` {code}))")
+        element, index = self.uid("e"), self.uid("i")
+        first = []
+        if mode == "items":
+            if not (isinstance(target, ast.Tuple) and len(target.elts) == 2):
+                raise self.fail("items() needs `for key, value in`", s)
+            key_node, value_node = target.elts
+            assert isinstance(key_node, ast.Name) and isinstance(value_node, ast.Name)
+            self.declare(key_node.id, key_t, s)
+            self.declare(value_node.id, value_t, s)
+            value, found = self.uid("v"), self.uid("f")
+            first = [
+                self.wr(self.local_name(key_node.id), element),
+                f"(bind ({value} {found}) (`{MAPL}.Map_Find` {code} {element}))",
+                self.wr(self.local_name(value_node.id), value),
+            ]
+        else:
+            if not isinstance(target, ast.Name):
+                raise self.fail("a map loop needs one loop variable", s)
+            self.declare(target.id, key_t, s)
+            first = [self.wr(self.local_name(target.id), element)]
+        return self.loop(f"(for ({element} {index}) {keys}", first, s.body)
+
+    # -- assignment --------------------------------------------------------------------------------------------
+
+    def assign(self, target: ast.AST, value: ast.expr, declared: T | None) -> list[str]:
+        if isinstance(target, ast.Tuple):
+            return self.assign_many(target, value)
+        want = declared or self.target_type(target)
+        if isinstance(value, (ast.List, ast.Dict)) and not getattr(value, "elts", None) and not getattr(
+            value, "keys", None
+        ) and want is not None and isinstance(target, ast.Name) and target.id not in self.wires:
+            # An emptied local container: cleared in place.
+            name = target.id
+            if self.is_local(name):
+                self.declare(name, want)
+                ref = {"array": f"{AL}.Array_Clear", "map": f"{MAPL}.Map_Clear", "set": f"{SETL}.Set_Clear"}[want.k]
+                return [f"(`{ref}` {self.rd(self.local_name(name))})"]
+        code, have = self.expr(value, want)
+        return self.store(target, code, have)
+
+    def is_local(self, name: str) -> bool:
+        if name in self.locals or name in self.shadow:
+            return True
+        return not (name in self.params or self.find_global(name) is not None)
+
+    def target_type(self, target: ast.AST) -> T | None:
+        if isinstance(target, ast.Name):
+            if target.id in self.locals:
+                return self.locals[target.id]
+            if target.id in self.shadow:
+                return self.params[target.id]
+            found = self.find_global(target.id)
+            return found[1] if found else None
+        try:
+            (_, t), _, _ = self.capture(lambda: self.expr(self.load(target)))
+            return None if t.k == "any" else t
+        except SourceError:
+            return None
+
+    def assign_many(self, target: ast.Tuple, value: ast.expr) -> list[str]:
+        names = target.elts
+        if isinstance(value, ast.Tuple):
+            if len(value.elts) != len(names):
+                raise self.fail("unpacking count mismatch", value)
+            # All right-hand sides are read before any target is written, as in Python.
+            staged = []
+            for item, name in zip(value.elts, names, strict=True):
+                code, t = self.expr(item, self.target_type(name))
+                if len(names) > 1 and not is_literal(code):
+                    hold = self.temp(t if t.k != "any" else (self.target_type(name) or t), "swap")
+                    self.emit(self.wr(hold, code))
+                    code = self.rd(hold)
+                staged.append((name, code, t))
+            out: list[str] = []
+            for name, code, t in staged:
+                out += self.store(name, code, t)
+            return out
+        outs = self.outputs(value)
+        if outs is None or len(outs) != len(names):
+            raise self.fail(f"cannot unpack {ast.unparse(value)} into {len(names)} names", value)
+        out = []
+        for name, (code, t) in zip(names, outs, strict=True):
+            out += self.store(name, code, t)
+        return out
+
+    def store(self, target: ast.AST, code: str, have: T) -> list[str]:
+        if isinstance(target, ast.Name):
+            name = target.id
+            if name in self.wires:
+                raise self.fail(f"{name} is a loop counter and cannot be assigned", target)
+            found = None if (name in self.locals or name in self.shadow) else self.find_global(name)
+            if found is not None:
+                return [self.set_global(found[0], name if found[2] is None else found[2], self.fit(code, have, found[1]))]
+            self.declare(name, have, target)
+            want = self.locals.get(name) or self.params.get(name)
+            return [self.wr(self.local_name(name), self.fit(code, have, want))]
+        if isinstance(target, ast.Attribute):
+            return self.store_attribute(target, code, have)
+        if isinstance(target, ast.Subscript):
+            base, bt = self.expr(target.value)
+            if bt.k == "array":
+                index, _ = self.expr(target.slice, INT)
+                return [f"(`{AL}.Array_Set` {base} {index} {self.fit(code, have, bt.a[0])} false)"]
+            if bt.k == "map":
+                key, kt = self.expr(target.slice, bt.a[0])
+                return [f"(`{MAPL}.Map_Add` {base} {self.fit(key, kt, bt.a[0])} {self.fit(code, have, bt.a[1])})"]
+            raise self.fail(f"cannot index-assign {bt}", target)
+        raise self.fail(f"cannot assign to {ast.unparse(target)}", target)
+
+    def store_attribute(self, target: ast.Attribute, code: str, have: T) -> list[str]:
+        name = target.attr
+        base_node = target.value
+        if isinstance(base_node, ast.Name):
+            module = self.module_named(base_node.id)
+            if module is not None and name in module.globals:
+                return [self.set_global(module, name, self.fit(code, have, module.globals[name][0]))]
+            if base_node.id == "self" and self.cls is not None:
+                found = self.p.field_of(self.cls.name, name)
+                return [f"(set `self.{name}` {self.fit(code, have, found[1].type if found else None)})"]
+        base, bt = self.expr(base_node)
+        if bt.k == "object":
+            found = self.p.field_of(bt.n, name)
+            owner = f"{ROOT}/{found[0].name}" if found else self.path(bt)
+            return [f"(set `{owner}.{name}` {self.fit(code, have, found[1].type if found else None)} {base})"]
+        if bt.k == "struct":
+            struct = self.p.struct(bt.n)
+            if struct is None:
+                raise self.fail(f"cannot set a member of the engine struct {bt.n}", target)
+            index = struct.index(name)
+            if index < 0:
+                raise self.fail(f"{bt.n} has no field {name}", target)
+            value = self.fit(code, have, struct.fields[index].type)
+            if self.is_reference(base_node):
+                return [f"(setmembers `{self.path(bt)}` :`StructRef` {base} :`{name}` {value})"]
+            # A struct inside a container: changed in a copy, then stored back.
+            copy = self.temp(bt, "edit")
+            return [
+                self.wr(copy, base),
+                f"(setmembers `{self.path(bt)}` :`StructRef` {self.rd(copy)} :`{name}` {value})",
+                *self.store(base_node, self.rd(copy), bt),
+            ]
+        raise self.fail(f"cannot set {name} on {bt}", target)
+
+    def is_reference(self, node: ast.AST) -> bool:
+        """Whether `node` reads a variable in place (a struct there can be modified by reference)."""
+        if isinstance(node, ast.Name):
+            return node.id not in self.wires and (node.id in self.locals or node.id in self.shadow)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+            return True
+        return False
+
+    # -- names -------------------------------------------------------------------------------------------------
+
+    def module_named(self, name: str) -> Module | None:
+        if name in self.locals or name in self.params or name in self.wires:
+            return None
+        if name in self.mod.imports:
+            source, original = self.mod.imports[name]
+            if not original:
+                return self.p.modules.get(source)
+            return None
+        return self.p.modules.get(name) if name != self.mod.name else self.mod
+
+    def lookup(self, name: str) -> tuple[Module, str] | None:
+        """The module and name that a bare name refers to (its own module's, or an imported one)."""
+        if name in self.mod.imports:
+            source, original = self.mod.imports[name]
+            if original and source in self.p.modules:
+                return self.p.modules[source], original
+        return (self.mod, name)
+
+    def find_global(self, name: str) -> tuple[Module, T, str | None] | None:
+        found = self.lookup(name)
+        if found is not None and found[1] in found[0].globals:
+            return found[0], found[0].globals[found[1]][0], found[1]
+        return None
+
+    def globals_object(self) -> str:
+        return f"(cast `{ROOT}/DoomGlobals` (`GameplayStatics.GetGameInstance`) :!pure true)"
+
+    def get_global(self, module: Module, name: str) -> str:
+        return f"(`{ROOT}/DoomGlobals.{module.name}_{name}` {self.globals_object()})"
+
+    def set_global(self, module: Module, name: str, code: str) -> str:
+        return f"(set `{ROOT}/DoomGlobals.{module.name}_{name}` {code} {self.globals_object()})"
+
+    def literal(self, value: Any, t: T, want: T | None) -> tuple[str, T]:
+        if isinstance(value, bool):
+            return ("true" if value else "false"), BOOL
+        if isinstance(value, int):
+            return (f"{value}.0", FLOAT) if (want is not None and want.k == "float") or t.k == "float" else (
+                str(value), INT)
+        if isinstance(value, float):
+            return number(value), FLOAT
+        if isinstance(value, str):
+            return quote(value), (want if want is not None and want.k in ("name", "enum") else STR)
+        raise self.fail(f"no literal for {value!r}")
+
+    def name(self, node: ast.Name, want: T | None) -> tuple[str, T]:
+        name = node.id
+        if name == "self":
+            if self.cls is None:
+                raise self.fail("self outside a class", node)
+            return "self", T("object", self.cls.name)
+        if name in self.wires:
+            return self.wires[name]
+        if name in self.shadow:
+            return self.rd(name + "_v"), self.params[name]
+        if name in self.params:
+            return name, self.params[name]
+        if name in self.locals:
+            return self.rd(name), self.locals[name]
+        found = self.lookup(name)
+        if found is not None:
+            module, original = found
+            if original in module.consts:
+                t, value = module.consts[original]
+                return self.literal(value, t, want)
+            if original in module.globals:
+                self.unsafe = True
+                return self.get_global(module, original), module.globals[original][0]
+        if self.p.cls(name) is not None:
+            return quote(f"{ROOT}/{name}.{name}_C"), T("class", name)
+        raise self.fail(f"unknown name {name}", node)
+
+    # -- expressions -------------------------------------------------------------------------------------------
+
+    def cond(self, node: ast.expr) -> str:
+        if isinstance(node, ast.BoolOp):
+            return self.boolop(node, True)[0]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return f"(not {self.cond(node.operand)})"
+        code, t = self.expr(node)
+        return self.truthy(code, t)
+
+    def lift(self, code: str, t: T, impure: bool = True) -> str:
+        """Run `code` as a statement before the current one; returns the name bound to its result."""
+        name = self.uid("c")
+        self.emit(f"(bind {name} {code})", impure)
+        return name
+
+    def expr(self, node: ast.expr, want: T | None = None) -> tuple[str, T]:
+        try:
+            return self.expression(node, want)
+        except SyntaxError as exc:
+            raise self.fail(str(exc), node) from None
+        except KeyError as exc:
+            raise self.fail(str(exc.args[0]) if exc.args else "unknown", node) from None
+
+    def expression(self, node: ast.expr, want: T | None) -> tuple[str, T]:
+        if isinstance(node, ast.Constant):
+            if node.value is None:
+                return "null", (want or ANY)
+            return self.literal(node.value, ANY, want)
+        if isinstance(node, ast.Name):
+            return self.name(node, want)
+        if isinstance(node, ast.Attribute):
+            return self.attribute(node, want)
+        if isinstance(node, ast.Subscript):
+            return self.subscript(node)
+        if isinstance(node, ast.Call):
+            outs = self.outputs(node, want)
+            if outs is None:
+                raise self.fail(f"{ast.unparse(node.func)} gives no value", node)
+            if not outs:
+                return "", VOID
+            return outs[0]
+        if isinstance(node, (ast.BinOp, ast.UnaryOp)):
+            try:
+                value = self.p.const(self.mod, node)
+                return self.literal(value, ANY, want)
+            except (NotConst, TypeError, ZeroDivisionError):
+                pass
+            return self.binop(node, want) if isinstance(node, ast.BinOp) else self.unary(node, want)
+        if isinstance(node, ast.BoolOp):
+            return self.boolop(node, False)
+        if isinstance(node, ast.Compare):
+            return self.compare(node), BOOL
+        if isinstance(node, ast.IfExp):
+            return self.ifexp(node, want)
+        if isinstance(node, ast.JoinedStr):
+            return self.fstring(node), STR
+        if isinstance(node, (ast.List, ast.Tuple)) and want is not None and want.k == "array":
+            return self.array_literal(node, want)
+        if isinstance(node, ast.List):
+            if not node.elts:
+                raise self.fail("an empty list needs a declared type", node)
+            first = self.capture(lambda: self.expr(node.elts[0]))[0][1]
+            return self.array_literal(node, T("array", a=(first,)))
+        if isinstance(node, ast.Tuple) and want is not None and want.k == "struct":
+            return self.make_struct(want, list(node.elts), {}, node)
+        if isinstance(node, ast.Dict) and want is not None and want.k == "map":
+            if not node.keys:
+                return self.empty(want), want
+            hold = self.temp(want, "map")
+            self.emit(f"(`{MAPL}.Map_Clear` {self.rd(hold)})")
+            for key_node, value_node in zip(node.keys, node.values, strict=True):
+                assert key_node is not None
+                key, kt = self.expr(key_node, want.a[0])
+                value, vt = self.expr(value_node, want.a[1])
+                self.emit(f"(`{MAPL}.Map_Add` {self.rd(hold)} {self.fit(key, kt, want.a[0])} "
+                          f"{self.fit(value, vt, want.a[1])})")
+            return self.rd(hold), want
+        if isinstance(node, (ast.Set, ast.Tuple, ast.List)) and want is not None and want.k == "set":
+            if not node.elts:
+                return self.empty(want), want
+            hold = self.temp(want, "set")
+            self.emit(f"(`{SETL}.Set_Clear` {self.rd(hold)})")
+            for item in node.elts:
+                code, t = self.expr(item, want.a[0])
+                self.emit(f"(`{SETL}.Set_Add` {self.rd(hold)} {self.fit(code, t, want.a[0])})")
+            return self.rd(hold), want
+        if isinstance(node, ast.ListComp):
+            return self.comprehension(node, want)
+        raise self.fail(f"unsupported expression {type(node).__name__}: {ast.unparse(node)}", node)
+
+    def array_literal(self, node: ast.List | ast.Tuple, want: T) -> tuple[str, T]:
+        if not node.elts:
+            return self.empty(want), want
+        items = []
+        for item in node.elts:
+            code, t = self.expr(item, want.a[0])
+            items.append(self.fit(code, t, want.a[0]))
+        return f"(`|MakeArray` {' '.join(items)} :!type {quote(self.spell(want.a[0]))})", want
+
+    def comprehension(self, node: ast.ListComp, want: T | None) -> tuple[str, T]:
+        """[elt for x in xs if c]: a temporary array filled by a loop that runs before the statement."""
+        if len(node.generators) != 1:
+            raise self.fail("only one `for` in a comprehension", node)
+        gen = node.generators[0]
+        if want is None or want.k != "array":
+            raise self.fail("a comprehension needs a declared list type (annotate the target)", node)
+        result = self.temp(want, "list")
+        append = ast.Expr(ast.Call(ast.Attribute(ast.Name(result, ast.Load()), "append", ast.Load()), [node.elt], []))
+        body: list[ast.stmt] = [append]
+        for test in reversed(gen.ifs):
+            body = [ast.If(test, body, [])]
+        loop = ast.For(gen.target, gen.iter, body, [])
+        ast.fix_missing_locations(ast.copy_location(loop, node))
+        for sub in ast.walk(loop):
+            ast.copy_location(sub, node)
+        self.emit(f"(`{AL}.Array_Clear` {self.rd(result)})")
+        for line in self.for_(loop):
+            self.emit(line)
+        return self.rd(result), want
+
+    def fstring(self, node: ast.JoinedStr) -> str:
+        parts = []
+        for value in node.values:
+            if isinstance(value, ast.Constant):
+                parts.append(quote(str(value.value)))
+            elif isinstance(value, ast.FormattedValue):
+                code, t = self.expr(value.value)
+                parts.append(self.to_str(code, t))
+        if not parts:
+            return '""'
+        out = parts[0]
+        for part in parts[1:]:
+            out = f"(`{SL}.Concat_StrStr` {out} {part})"
+        return out
+
+    def to_str(self, code: str, t: T) -> str:
+        if t.k == "str":
+            return code
+        conv = {"int": "Conv_IntToString", "float": "Conv_DoubleToString", "bool": "Conv_BoolToString",
+                "name": "Conv_NameToString", "byte": "Conv_ByteToString"}.get(t.k)
+        if conv is None:
+            raise self.fail(f"cannot turn {t} into a string")
+        return f"(`{SL}.{conv}` {code})"
+
+    def ifexp(self, node: ast.IfExp, want: T | None) -> tuple[str, T]:
+        test = self.cond(node.test)
+        (a, at), pre_a, unsafe_a = self.capture(lambda: self.expr(node.body, want))
+        (b, bt), pre_b, unsafe_b = self.capture(lambda: self.expr(node.orelse, want))
+        t = at if at.k not in ("any", "void") else bt
+        if at.k != bt.k and {at.k, bt.k} == {"int", "float"}:
+            t = FLOAT
+        simple = not any(i for _, i in pre_a + pre_b) and not unsafe_a and not unsafe_b
+        if simple:
+            self.pre += pre_a + pre_b
+            return f"(select `bool` {test} :`false` {self.fit(b, bt, t)} :`true` {self.fit(a, at, t)})", t
+        if t.k == "any" and want is not None:
+            t = want
+        hold = self.temp(t, "pick")
+        lines = [f"(if {test}", *self.indent([c for c, _ in pre_a] + [self.wr(hold, self.fit(a, at, t))]),
+                 "  (else", *self.indent(self.indent([c for c, _ in pre_b] + [self.wr(hold, self.fit(b, bt, t))]))]
+        lines[-1] += "))"
+        self.emit("\n".join(lines))
+        return self.rd(hold), t
+
+    def boolop(self, node: ast.BoolOp, as_bool: bool) -> tuple[str, T]:
+        is_and = isinstance(node.op, ast.And)
+        first, ft = self.expr(node.values[0])
+        logical = as_bool or ft.k == "bool"
+        acc = self.truthy(first, ft) if logical else first
+        t = BOOL if logical else ft
+        joined = [acc]
+        hold: str | None = None
+        for value in node.values[1:]:
+            (code, vt), pre, unsafe = self.capture(lambda value=value: self.expr(value, None if logical else t))
+            code = self.truthy(code, vt) if logical else self.fit(code, vt, t)
+            if logical and hold is None and not unsafe and not any(i for _, i in pre):
+                self.pre += pre
+                joined.append(code)
+                continue
+            # The operand must not run unless the ones before it allow it: an explicit branch.
+            if hold is None:
+                hold = self.temp(t, "and" if is_and else "or")
+                head = joined[0] if len(joined) == 1 else f"({'and' if is_and else 'or'} {' '.join(joined)})"
+                self.emit(self.wr(hold, head))
+            current = self.rd(hold)
+            test = self.truthy(current, t) if is_and else f"(not {self.truthy(current, t)})"
+            lines = [f"(if {test}", *self.indent([c for c, _ in pre] + [self.wr(hold, code)])]
+            lines[-1] += ")"
+            self.emit("\n".join(lines))
+        if hold is not None:
+            return self.rd(hold), t
+        if len(joined) == 1:
+            return joined[0], t
+        return f"({'and' if is_and else 'or'} {' '.join(joined)})", t
+
+    def compare(self, node: ast.Compare) -> str:
+        parts = []
+        left = node.left
+        for op, right in zip(node.ops, node.comparators, strict=True):
+            parts.append(self.compare_pair(left, op, right))
+            left = right
+        return parts[0] if len(parts) == 1 else f"(and {' '.join(parts)})"
+
+    def compare_pair(self, left: ast.expr, op: ast.cmpop, right: ast.expr) -> str:
+        if isinstance(op, (ast.Is, ast.IsNot)) or (
+            isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(right, ast.Constant) and right.value is None
+        ):
+            code, _ = self.expr(left)
+            valid = f"(`{SYS}.IsValid` {code})"
+            return valid if isinstance(op, (ast.IsNot, ast.NotEq)) else f"(not {valid})"
+        if isinstance(op, (ast.In, ast.NotIn)):
+            inside = self.contains(left, right)
+            return inside if isinstance(op, ast.In) else f"(not {inside})"
+        lc, lt = self.expr(left)
+        rc, rt = self.expr(right, lt if lt.k in ("float", "enum", "name") else None)
+        if rt.k == "float" and lt.k == "int" and is_literal(lc):
+            lc += ".0"
+        if isinstance(op, (ast.Eq, ast.NotEq)):
+            if "str" in (lt.k, rt.k):
+                ref = "EqualEqual_StrStr" if isinstance(op, ast.Eq) else "NotEqual_StrStr"
+                return f"(`{SL}.{ref}` {self.fit(lc, lt, STR)} {self.fit(rc, rt, STR)})"
+            return f"({'==' if isinstance(op, ast.Eq) else '!='} {lc} {rc})"
+        symbol = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}[type(op)]
+        return f"({symbol} {lc} {rc})"
+
+    def contains(self, left: ast.expr, right: ast.expr) -> str:
+        if isinstance(right, (ast.Tuple, ast.List, ast.Set)):
+            tests = [self.compare_pair(left, ast.Eq(), item) for item in right.elts]
+            return tests[0] if len(tests) == 1 else f"(or {' '.join(tests)})"
+        rc, rt = self.expr(right)
+        lc, lt = self.expr(left, rt.a[0] if rt.a else None)
+        if rt.k == "array":
+            return f"(`{AL}.Array_Contains` {rc} {self.fit(lc, lt, rt.a[0])})"
+        if rt.k == "map":
+            return f"(`{MAPL}.Map_Contains` {rc} {self.fit(lc, lt, rt.a[0])})"
+        if rt.k == "set":
+            return f"(`{SETL}.Set_Contains` {rc} {self.fit(lc, lt, rt.a[0])})"
+        if rt.k == "str":
+            return f"(`{SL}.Contains` {rc} {lc} false false)"
+        raise self.fail(f"`in` needs a container, not {rt}", right)
+
+    def unary(self, node: ast.UnaryOp, want: T | None) -> tuple[str, T]:
+        if isinstance(node.op, ast.Not):
+            return f"(not {self.cond(node.operand)})", BOOL
+        code, t = self.expr(node.operand, want)
+        if isinstance(node.op, ast.USub):
+            return f"(- {code})", t
+        if isinstance(node.op, ast.Invert):
+            return f"(`{ML}.Not_Int` {code})", INT
+        return code, t
+
+    def binop(self, node: ast.BinOp, want: T | None) -> tuple[str, T]:
+        op = type(node.op)
+        hint = want if want is not None and want.k == "float" else None
+        lc, lt = self.expr(node.left, hint)
+        rc, rt = self.expr(node.right, hint if op is not ast.Pow else FLOAT)
+        if op is ast.Add and "str" in (lt.k, rt.k):
+            return f"(`{SL}.Concat_StrStr` {self.to_str(lc, lt)} {self.to_str(rc, rt)})", STR
+        kinds = {lt.k, rt.k}
+        structs = [t for t in (lt, rt) if t.k == "struct"]
+        result = structs[0] if structs else FLOAT if "float" in kinds else ANY if "any" in kinds else INT
+        if op in (ast.Add, ast.Sub, ast.Mult):
+            return f"({ {ast.Add: '+', ast.Sub: '-', ast.Mult: '*'}[op]} {lc} {rc})", result
+        if op is ast.Div:
+            if not (is_literal(rc) and float(rc) != 0):
+                self.unsafe = True
+            if structs:
+                return f"(/ {lc} {rc})", result
+            return f"(/ {self.fit(lc, lt, FLOAT)} {self.fit(rc, rt, FLOAT)})", FLOAT
+        if op is ast.FloorDiv:
+            self.unsafe = True
+            if result == INT:
+                return f"(/ {lc} {rc})", INT
+            return f"(`{ML}.FFloor` (/ {lc} {rc}))", INT
+        if op is ast.Mod:
+            self.unsafe = True
+            if result == INT:
+                return f"(mod {lc} {rc})", INT
+            # Python's sign rule (the result takes the divisor's sign), which fmod does not follow.
+            return f"(- {lc} (* (`{ML}.FFloor` (/ {self.fit(lc, lt, FLOAT)} {self.fit(rc, rt, FLOAT)})) {rc}))", FLOAT
+        if op is ast.Pow:
+            return f"(`{ML}.MultiplyMultiply_FloatFloat` {self.fit(lc, lt, FLOAT)} {self.fit(rc, rt, FLOAT)})", FLOAT
+        if op in (ast.BitAnd, ast.BitOr, ast.BitXor):
+            if lt.k == "bool":
+                return f"({'and' if op is ast.BitAnd else 'or'} {lc} {rc})", BOOL
+            ref = {ast.BitAnd: "And_IntInt", ast.BitOr: "Or_IntInt", ast.BitXor: "Xor_IntInt"}[op]
+            return f"(`{ML}.{ref}` {lc} {rc})", INT
+        if op in (ast.LShift, ast.RShift):
+            amount = self.p.const(self.mod, node.right)
+            return (f"(* {lc} {2**amount})" if op is ast.LShift else f"(/ {lc} {2**amount})"), INT
+        raise self.fail(f"unsupported operator {op.__name__}", node)
+
+    # -- members -----------------------------------------------------------------------------------------------
+
+    def attribute(self, node: ast.Attribute, want: T | None) -> tuple[str, T]:
+        name = node.attr
+        base_node = node.value
+        if isinstance(base_node, ast.Name):
+            if base_node.id == "math" and base_node.id not in self.locals:
+                return self.literal(getattr(math, name), FLOAT, want)
+            if self.p.reg.is_enum(base_node.id) and base_node.id not in self.locals:
+                return quote(name), T("enum", base_node.id)
+            module = self.module_named(base_node.id)
+            if module is not None:
+                if name in module.consts:
+                    t, value = module.consts[name]
+                    return self.literal(value, t, want)
+                if name in module.globals:
+                    self.unsafe = True
+                    return self.get_global(module, name), module.globals[name][0]
+                raise self.fail(f"module {module.name} has no {name}", node)
+            if base_node.id == "self" and self.cls is not None:
+                found = self.p.field_of(self.cls.name, name)
+                return f"(`self.{name}`)", (found[1].type if found else ANY)
+        if isinstance(base_node, ast.Call):
+            named = self.named_outputs(base_node)
+            if named is not None and name in named:
+                return named[name]
+        base, bt = self.expr(base_node)
+        if bt.k == "object":
+            self.unsafe = True
+            found = self.p.field_of(bt.n, name)
+            if found is not None:
+                return f"(`{ROOT}/{found[0].name}.{name}` {base})", found[1].type
+            return f"(`{self.path(bt)}.{name}` {base})", ANY
+        if bt.k == "struct":
+            return self.struct_field(base, bt, name, node)
+        raise self.fail(f"cannot read .{name} of {bt} ({ast.unparse(base_node)})", node)
+
+    def struct_field(self, base: str, bt: T, name: str, node: ast.AST) -> tuple[str, T]:
+        struct = self.p.struct(bt.n)
+        if struct is not None:
+            index = struct.index(name)
+            if index < 0:
+                raise self.fail(f"{bt.n} has no field {name}", node)
+            names = self.breaks.get((bt.n, base))
+            if names is None:
+                names = self.breaks[(bt.n, base)] = [self.uid("b") for _ in struct.fields]
+                self.emit(f"(bind ({' '.join(names)}) (break `{self.path(bt)}` {base}))", False)
+            return names[index], struct.fields[index].type
+        if bt.n == "Vector" and name in ("x", "y", "z"):
+            return f"(.{name} {base})", FLOAT
+        if bt.n == "Rotator" and name in ("pitch", "yaw", "roll"):
+            return f"(.{name} {base})", FLOAT
+        if bt.n == "Transform" and name in ("location", "rotation", "scale"):
+            return f"(.{name} {base})", T("struct", "Rotator" if name == "rotation" else "Vector")
+        breakers = {"Vector2D": f"{ML}.BreakVector2D", "LinearColor": f"{ML}.BreakColor",
+                    "HitResult": "GameplayStatics.BreakHitResult"}
+        if bt.n in breakers:
+            schema = self.api.get(breakers[bt.n])
+            names = [self.uid("b") for _ in schema.outputs]
+            self.emit(f"(bind ({' '.join(names)}) (`{breakers[bt.n]}` {base}))", False)
+            for bound, pin in zip(names, schema.outputs, strict=True):
+                if pin.name.lower() == name.lower():
+                    return bound, pin.type
+        raise self.fail(f"no field {name} on the engine struct {bt.n}", node)
+
+    def subscript(self, node: ast.Subscript) -> tuple[str, T]:
+        base, bt = self.expr(node.value)
+        index = node.slice
+        if bt.k == "array":
+            self.unsafe = True
+            if isinstance(index, ast.Slice):
+                raise self.fail("array slices are not supported", node)
+            if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
+                back, _ = self.expr(index.operand, INT)
+                return f"(`{AL}.Array_Get` {base} (- (`{AL}.Array_Length` {base}) {back}))", bt.a[0]
+            code, _ = self.expr(index, INT)
+            return f"(`{AL}.Array_Get` {base} {code})", bt.a[0]
+        if bt.k == "map":
+            key, kt = self.expr(index, bt.a[0])
+            value, found = self.uid("v"), self.uid("f")
+            self.emit(f"(bind ({value} {found}) (`{MAPL}.Map_Find` {base} {self.fit(key, kt, bt.a[0])}))", False)
+            return value, bt.a[1]
+        if bt.k == "str":
+            if isinstance(index, ast.Slice):
+                if index.step is not None:
+                    raise self.fail("string steps are not supported", node)
+                if index.lower is None and index.upper is not None:
+                    return f"(`{SL}.Left` {base} {self.expr(index.upper, INT)[0]})", STR
+                if index.lower is not None and index.upper is None:
+                    low = index.lower
+                    if isinstance(low, ast.UnaryOp) and isinstance(low.op, ast.USub):
+                        return f"(`{SL}.Right` {base} {self.expr(low.operand, INT)[0]})", STR
+                    return f"(`{SL}.RightChop` {base} {self.expr(low, INT)[0]})", STR
+                if index.lower is not None and index.upper is not None:
+                    low, high = self.expr(index.lower, INT)[0], self.expr(index.upper, INT)[0]
+                    return f"(`{SL}.GetSubstring` {base} {low} (- {high} {low}))", STR
+                return base, STR
+            if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
+                return f"(`{SL}.Right` {base} {self.expr(index.operand, INT)[0]})", STR
+            return f"(`{SL}.GetSubstring` {base} {self.expr(index, INT)[0]} 1)", STR
+        raise self.fail(f"cannot index {bt}", node)
+
+    # -- calls -------------------------------------------------------------------------------------------------
+
+    def named_outputs(self, node: ast.Call) -> dict[str, tuple[str, T]] | None:
+        """The outputs of an engine call by pin name, when `node` is one with several."""
+        ref = self.engine_ref(node.func)
+        if ref is None:
+            return None
+        schema = self.api.get(ref)
+        if len(schema.outputs) < 2:
+            return None
+        outs = self.engine_call(schema, node)
+        return {pin.name: out for pin, out in zip(schema.outputs, outs, strict=True)}
+
+    def engine_ref(self, func: ast.expr) -> str | None:
+        """`Owner.Function` when `func` names an engine function that way."""
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            owner = func.value.id
+            if owner[:1].isupper() and not self.known(owner):
+                return f"{owner}.{func.attr}"
+        return None
+
+    def known(self, name: str) -> bool:
+        return (
+            name in self.locals or name in self.params or name in self.wires or self.p.cls(name) is not None
+            or self.p.struct(name) is not None or name in self.p.modules or name in self.mod.imports
+            or name in self.mod.consts or name in self.mod.globals
+        )
+
+    def outputs(self, node: ast.Call, want: T | None = None) -> list[tuple[str, T]] | None:
+        """Compile a call; the (code, type) of each value it gives ([] for none)."""
+        func = node.func
+        ref = self.engine_ref(func)
+        if ref is not None:
+            return self.engine_call(self.api.get(ref), node, want)
+        if isinstance(func, ast.Name):
+            return self.call_name(func.id, node, want)
+        if isinstance(func, ast.Attribute):
+            return self.call_attribute(func, node, want)
+        raise self.fail(f"cannot call {ast.unparse(func)}", node)
+
+    def engine_call(self, schema: Schema, node: ast.Call, want: T | None = None) -> list[tuple[str, T]]:
+        positional = list(node.args)
+        keywords = {k.arg: k.value for k in node.keywords if k.arg}
+        parts = [f"`{schema.ref}`"]
+        first_type: T | None = None
+        for pin in schema.inputs:
+            if pin.name in keywords:
+                value = keywords.pop(pin.name)
+            elif pin.name == "WorldContextObject" or pin.name == "__WorldContext":
+                continue
+            elif positional:
+                value = positional.pop(0)
+            else:
+                continue
+            wanted = None if pin.type.k == "any" else pin.type
+            if pin.type.k == "any" and first_type is not None and first_type.k == "array":
+                wanted = first_type.a[0]
+            code, t = self.expr(value, wanted)
+            if first_type is None:
+                first_type = t
+            code = self.fit(code, t, wanted)
+            parts.append(code if pin.name == "self" else f":`{pin.name}` {code}")
+        if positional or keywords:
+            raise self.fail(f"{schema.ref}: unexpected arguments {list(keywords) or len(positional)}", node)
+        code = f"({' '.join(parts)})"
+        types = []
+        for pin in schema.outputs:
+            t = pin.type
+            if t.k == "any" and want is not None:
+                t = want
+            elif t.k == "any" and first_type is not None and first_type.k == "array":
+                t = first_type.a[0]
+            elif t.k == "array" and t.a[0].k == "any" and first_type is not None and first_type.k == "array":
+                t = first_type
+            types.append(t)
+        if not schema.outputs:
+            if schema.pure:
+                raise self.fail(f"{schema.ref} is pure and gives nothing", node)
+            self.emit(code)
+            return []
+        if schema.pure and len(schema.outputs) == 1:
+            return [(code, types[0])]
+        names = [self.uid("o") for _ in schema.outputs]
+        bound = names[0] if len(names) == 1 else f"({' '.join(names)})"
+        self.emit(f"(bind {bound} {code})", not schema.pure)
+        return list(zip(names, types, strict=True))
+
+    def own_call(self, fn: Func, target: str | None, node: ast.Call) -> list[tuple[str, T]]:
+        same = fn.asset == self.fn.asset
+        if fn.cls is None:
+            head = f"self.{fn.name}" if same else f"{fn.asset}.{fn.name}"
+        elif target in (None, "self"):
+            head = f"self.{fn.name}"
+            target = None
+        else:
+            head = f"{fn.asset}.{fn.name}"
+        parts = [f"`{head}`"]
+        if target is not None:
+            parts.append(target)
+        positional = list(node.args)
+        keywords = {k.arg: k.value for k in node.keywords if k.arg}
+        for param in fn.params:
+            if positional:
+                value: ast.expr | None = positional.pop(0)
+            elif param.name in keywords:
+                value = keywords.pop(param.name)
+            else:
+                value = param.default  # type: ignore[assignment]
+                if value is None:
+                    raise self.fail(f"{fn.name}: missing argument {param.name}", node)
+            code, t = self.expr(value, param.type)
+            parts.append(f":`{param.name}` {self.fit(code, t, param.type)}")
+        if positional or keywords:
+            raise self.fail(f"{fn.name}: unexpected arguments", node)
+        code = f"({' '.join(parts)})"
+        if not fn.returns:
+            self.emit(code)
+            return []
+        names = [self.uid("r") for _ in fn.returns]
+        bound = names[0] if len(names) == 1 else f"({' '.join(names)})"
+        self.emit(f"(bind {bound} {code})")
+        return list(zip(names, fn.returns, strict=True))
+
+    def simple(self, ref: str, node: ast.Call, t: T, wants: list[T | None] | None = None) -> list[tuple[str, T]]:
+        codes = []
+        for i, arg in enumerate(node.args):
+            want = wants[i] if wants and i < len(wants) else None
+            code, have = self.expr(arg, want)
+            codes.append(self.fit(code, have, want))
+        return [(f"(`{ref}` {' '.join(codes)})", t)]
+
+    def call_name(self, name: str, node: ast.Call, want: T | None) -> list[tuple[str, T]] | None:
+        args = node.args
+        if name not in self.locals and name not in self.params:
+            found = self.lookup(name)
+            if found is not None and found[1] in found[0].funcs:
+                return self.own_call(found[0].funcs[found[1]], None, node)
+        if name == "len":
+            code, t = self.expr(args[0])
+            ref = {"array": f"{AL}.Array_Length", "map": f"{MAPL}.Map_Length", "set": f"{SETL}.Set_Length",
+                   "str": f"{SL}.Len"}.get(t.k)
+            if ref is None:
+                raise self.fail(f"len() of {t}", node)
+            return [(f"(`{ref}` {code})", INT)]
+        if name == "abs":
+            code, t = self.expr(args[0])
+            return [(f"(`{ML}.{'Abs_Int' if t.k == 'int' else 'Abs'}` {code})", t)]
+        if name in ("min", "max"):
+            if len(args) < 2:
+                raise self.fail(f"{name}() needs two or more values (write a loop for a list)", node)
+            compiled = [self.expr(a) for a in args]
+            floats = any(t.k != "int" for _, t in compiled)
+            ref = f"{ML}.{'F' if floats else ''}{name.capitalize()}"
+            out = self.fit(compiled[0][0], compiled[0][1], FLOAT if floats else None)
+            for code, t in compiled[1:]:
+                out = f"(`{ref}` {out} {self.fit(code, t, FLOAT if floats else None)})"
+            return [(out, FLOAT if floats else INT)]
+        if name == "int":
+            code, t = self.expr(args[0])
+            if t.k == "int":
+                return [(code, INT)]
+            if t.k == "str":
+                return [(f"(`{SL}.Conv_StringToInt` {code})", INT)]
+            if t.k == "bool":
+                return [(f"(`{ML}.Conv_BoolToInt` {code})", INT)]
+            if t.k in ("byte", "enum"):
+                return [(f"(`{ML}.Conv_ByteToInt` {code})", INT)]
+            return [(f"(`{ML}.FTrunc` {code})", INT)]
+        if name == "float":
+            code, t = self.expr(args[0], FLOAT)
+            if t.k == "str":
+                return [(f"(`{SL}.Conv_StringToDouble` {code})", FLOAT)]
+            return [(self.fit(code, t, FLOAT), FLOAT)]
+        if name == "str":
+            code, t = self.expr(args[0])
+            return [(self.to_str(code, t), STR)]
+        if name == "bool":
+            code, t = self.expr(args[0])
+            return [(self.truthy(code, t), BOOL)]
+        if name == "round":
+            return self.simple(f"{ML}.Round", node, INT, [FLOAT])
+        if name == "Name":
+            code, t = self.expr(args[0], NAME)
+            return [(self.fit(code, t, NAME), NAME)]
+        if name == "valid":
+            code, _ = self.expr(args[0])
+            return [(f"(`{SYS}.IsValid` {code})", BOOL)]
+        if name in ("cast", "isinstance"):
+            kind_node, value_node = (args[0], args[1]) if name == "cast" else (args[1], args[0])
+            kind = self.p.reg.parse(kind_node)
+            code, _ = self.expr(value_node)
+            value, ok = self.uid("cast"), self.uid("ok")
+            self.emit(f"(bind ({value} {ok}) (cast `{self.path(kind)}` {code} :!pure true))", False)
+            return [(value, kind)] if name == "cast" else [(ok, BOOL)]
+        if name == "as_":
+            code, _ = self.expr(args[1])
+            return [(code, self.p.reg.parse(args[0]))]
+        if name == "print":
+            code, t = self.expr(args[0])
+            self.emit(f"(`{SYS}.PrintString` :`InString` {self.to_str(code, t)})")
+            return []
+        if name in ("any", "all", "sum"):
+            return self.reduce(name, node)
+        if name in ("list", "set", "dict") and not args:
+            if want is None:
+                raise self.fail(f"{name}() needs a declared type", node)
+            return [(self.empty(want), want)]
+        if name == "list" and args:
+            code, t = self.expr(args[0])
+            if t.k == "set":
+                return [(self.lift(f"(`{SETL}.Set_ToArray` {code})", t), T("array", a=t.a))]
+            if t.k == "map":
+                return [(self.lift(f"(`{MAPL}.Map_Keys` {code})", t), T("array", a=(t.a[0],)))]
+            return [(code, t)]
+        if self.p.struct(name) is not None:
+            keywords = {k.arg: k.value for k in node.keywords if k.arg}
+            return [self.make_struct(T("struct", name), list(args), keywords, node)]
+        cls = self.p.cls(name)
+        if cls is not None:
+            t = T("object", name)
+            outer = "self" if self.cls is not None else (self.fn.params[0].name if self.fn.params else "null")
+            if node.keywords and node.keywords[0].arg == "outer":
+                outer = self.expr(node.keywords[0].value)[0]
+            made = self.uid("new")
+            self.emit(f"(bind {made} (`|GenericCreateObject` :`Class` {quote(f'{ROOT}/{name}.{name}_C')} "
+                      f":`Outer` {outer}))")
+            return [(made, t)]
+        raise self.fail(f"unknown function {name}", node)
+
+    def make_struct(self, t: T, args: list[ast.expr], keywords: dict[str, ast.expr], node: ast.AST) -> tuple[str, T]:
+        struct = self.p.struct(t.n)
+        if struct is None:
+            raise self.fail(f"{t.n} is not a struct of the sources", node)
+        if len(args) > len(struct.fields):
+            raise self.fail(f"{t.n} has {len(struct.fields)} fields", node)
+        given: dict[str, ast.expr] = {f.name: a for f, a in zip(struct.fields, args, strict=False)}
+        given.update(keywords)
+        parts = [f"make `{self.path(t)}`"]
+        for f in struct.fields:
+            if f.name in given:
+                code, have = self.expr(given[f.name], f.type)
+                parts.append(f":`{f.name}` {self.fit(code, have, f.type)}")
+        return f"({' '.join(parts)})", t
+
+    def reduce(self, name: str, node: ast.Call) -> list[tuple[str, T]]:
+        """any/all/sum over a generator: a loop that runs before the statement."""
+        gen = node.args[0]
+        if not isinstance(gen, (ast.GeneratorExp, ast.ListComp)) or len(gen.generators) != 1:
+            raise self.fail(f"{name}() needs one generator expression", node)
+        comp = gen.generators[0]
+        if name == "sum":
+            (_, et), _, _ = self.capture(lambda: self.for_probe(comp, gen.elt))
+            hold = self.temp(et if et.k in ("int", "float") else FLOAT, "sum")
+            self.emit(self.wr(hold, "0.0" if self.locals[hold].k == "float" else "0"))
+            body: list[ast.stmt] = [ast.AugAssign(ast.Name(hold, ast.Store()), ast.Add(), gen.elt)]
+        else:
+            hold = self.temp(BOOL, name)
+            self.emit(self.wr(hold, "false" if name == "any" else "true"))
+            test = gen.elt if name == "any" else ast.UnaryOp(ast.Not(), gen.elt)
+            body = [ast.If(test, [ast.Assign([ast.Name(hold, ast.Store())], ast.Constant(name == "any")),
+                                  ast.Break()], [])]
+        for test in reversed(comp.ifs):
+            body = [ast.If(test, body, [])]
+        loop = ast.For(comp.target, comp.iter, body, [])
+        for sub in ast.walk(loop):
+            ast.copy_location(sub, node)
+        ast.fix_missing_locations(loop)
+        for line in self.for_(loop):
+            self.emit(line)
+        return [(self.rd(hold), self.locals[hold])]
+
+    def for_probe(self, comp: ast.comprehension, elt: ast.expr) -> tuple[str, T]:
+        """The type of a generator's element expression (compiled on a scratch copy of the state)."""
+        saved_locals, saved_wires, saved_count = dict(self.locals), dict(self.wires), self.count
+        try:
+            code, t = self.expr(comp.iter)
+            if isinstance(comp.target, ast.Name):
+                item = t.a[0] if t.k in ("array", "set") else INT
+                self.locals[comp.target.id] = item
+            return self.expr(elt)
+        finally:
+            self.locals, self.wires, self.count = saved_locals, saved_wires, saved_count
+
+    def call_attribute(self, func: ast.Attribute, node: ast.Call, want: T | None) -> list[tuple[str, T]] | None:
+        name = func.attr
+        base_node = func.value
+        if isinstance(base_node, ast.Name):
+            if base_node.id == "math" and base_node.id not in self.locals:
+                if name not in MATH:
+                    raise self.fail(f"math.{name} is not supported", node)
+                return self.simple(MATH[name], node, INT if name in MATH_INT else FLOAT, [FLOAT, FLOAT])
+            module = self.module_named(base_node.id)
+            if module is not None:
+                if name not in module.funcs:
+                    raise self.fail(f"module {module.name} has no function {name}", node)
+                return self.own_call(module.funcs[name], None, node)
+        if isinstance(base_node, ast.Call) and isinstance(base_node.func, ast.Name) and base_node.func.id == "super":
+            assert self.cls is not None
+            fn = self.p.method_of(self.cls.parent, name)
+            args = " ".join(self.expr(a)[0] for a in node.args)
+            self.emit(f"(`parent.{name}`{' ' if args else ''}{args})")
+            return [] if fn is None or not fn.returns else None
+        base, bt = self.expr(base_node)
+        if bt.k == "object":
+            fn = self.p.method_of(bt.n, name)
+            if fn is not None:
+                self.unsafe = True
+                return self.own_call(fn, base, node)
+            if self.p.cls(bt.n) is None:
+                schema = self.api.get(f"{bt.n}.{name}")
+                call = ast.Call(func, [base_node, *node.args], node.keywords)
+                return self.engine_call(schema, ast.copy_location(call, node), want)
+            raise self.fail(
+                f"{bt.n} has no method {name}; call an engine function as Owner.{name}(object, ...)", node
+            )
+        if bt.k == "array":
+            return self.array_method(base, bt, name, node)
+        if bt.k == "map":
+            return self.map_method(base, bt, name, node)
+        if bt.k == "set":
+            return self.set_method(base, bt, name, node)
+        if bt.k == "str":
+            return self.str_method(base, name, node)
+        raise self.fail(f"cannot call .{name} on {bt}", node)
+
+    def array_method(self, base: str, bt: T, name: str, node: ast.Call) -> list[tuple[str, T]]:
+        item = bt.a[0]
+        args = node.args
+        if name == "append":
+            code, t = self.expr(args[0], item)
+            self.emit(f"(`{AL}.Array_Add` {base} {self.fit(code, t, item)})")
+            return []
+        if name == "extend":
+            code, _ = self.expr(args[0], bt)
+            self.emit(f"(`{AL}.Array_Append` {base} {code})")
+            return []
+        if name == "clear":
+            self.emit(f"(`{AL}.Array_Clear` {base})")
+            return []
+        if name == "insert":
+            index, _ = self.expr(args[0], INT)
+            code, t = self.expr(args[1], item)
+            self.emit(f"(`{AL}.Array_Insert` {base} {self.fit(code, t, item)} {index})")
+            return []
+        if name == "remove":
+            code, t = self.expr(args[0], item)
+            self.emit(f"(`{AL}.Array_RemoveItem` {base} {self.fit(code, t, item)})")
+            return []
+        if name == "pop":
+            index = self.expr(args[0], INT)[0] if args else f"(- (`{AL}.Array_Length` {base}) 1)"
+            hold = self.temp(item, "pop")
+            self.emit(self.wr(hold, f"(`{AL}.Array_Get` {base} {index})"))
+            self.emit(f"(`{AL}.Array_Remove` {base} {index})")
+            return [(self.rd(hold), item)]
+        if name == "index":
+            code, t = self.expr(args[0], item)
+            return [(f"(`{AL}.Array_Find` {base} {self.fit(code, t, item)})", INT)]
+        if name == "copy":
+            return [(base, bt)]
+        raise self.fail(f"list.{name} is not supported", node)
+
+    def map_method(self, base: str, bt: T, name: str, node: ast.Call) -> list[tuple[str, T]]:
+        key_t, value_t = bt.a
+        args = node.args
+        if name == "get":
+            key, kt = self.expr(args[0], key_t)
+            value, found = self.uid("v"), self.uid("f")
+            self.emit(f"(bind ({value} {found}) (`{MAPL}.Map_Find` {base} {self.fit(key, kt, key_t)}))", False)
+            if len(args) == 1:
+                return [(value, value_t)]
+            default, dt = self.expr(args[1], value_t)
+            return [(f"(select `bool` {found} :`false` {self.fit(default, dt, value_t)} :`true` {value})", value_t)]
+        if name in ("pop", "remove"):
+            key, kt = self.expr(args[0], key_t)
+            self.emit(f"(`{MAPL}.Map_Remove` {base} {self.fit(key, kt, key_t)})")
+            return []
+        if name == "clear":
+            self.emit(f"(`{MAPL}.Map_Clear` {base})")
+            return []
+        if name == "update":
+            other, _ = self.expr(args[0], bt)
+            keys = self.uid("keys")
+            self.emit(f"(bind {keys} (`{MAPL}.Map_Keys` {other}))")
+            element, index, value, found = self.uid("e"), self.uid("i"), self.uid("v"), self.uid("f")
+            self.emit(f"(for ({element} {index}) {keys}\n  (bind ({value} {found}) (`{MAPL}.Map_Find` {other} "
+                      f"{element}))\n  (`{MAPL}.Map_Add` {base} {element} {value}))")
+            return []
+        if name == "keys":
+            return [(self.lift(f"(`{MAPL}.Map_Keys` {base})", bt), T("array", a=(key_t,)))]
+        if name == "values":
+            return [(self.lift(f"(`{MAPL}.Map_Values` {base})", bt), T("array", a=(value_t,)))]
+        raise self.fail(f"dict.{name} is not supported", node)
+
+    def set_method(self, base: str, bt: T, name: str, node: ast.Call) -> list[tuple[str, T]]:
+        item = bt.a[0]
+        if name == "add":
+            code, t = self.expr(node.args[0], item)
+            self.emit(f"(`{SETL}.Set_Add` {base} {self.fit(code, t, item)})")
+            return []
+        if name in ("discard", "remove"):
+            code, t = self.expr(node.args[0], item)
+            self.emit(f"(`{SETL}.Set_Remove` {base} {self.fit(code, t, item)})")
+            return []
+        if name == "clear":
+            self.emit(f"(`{SETL}.Set_Clear` {base})")
+            return []
+        raise self.fail(f"set.{name} is not supported", node)
+
+    def str_method(self, base: str, name: str, node: ast.Call) -> list[tuple[str, T]]:
+        args = [self.expr(a)[0] for a in node.args]
+        if name in ("startswith", "endswith"):
+            ref = STRING_METHODS[name][0]
+            return [(f"(`{SL}.{ref}` {base} {args[0]} \"CaseSensitive\")", BOOL)]
+        if name == "split":
+            return [(f"(`{SL}.ParseIntoArray` {base} {args[0] if args else quote(' ')} false)", T("array", a=(STR,)))]
+        if name == "join":
+            return [(f"(`{SL}.JoinStringArray` {args[0]} {base})", STR)]
+        if name == "replace":
+            return [(f"(`{SL}.Replace` {base} {args[0]} {args[1]} \"CaseSensitive\")", STR)]
+        if name == "find":
+            return [(f"(`{SL}.FindSubstring` {base} {args[0]} false false -1)", INT)]
+        if name in STRING_METHODS:
+            ref, t = STRING_METHODS[name]
+            return [(f"(`{SL}.{ref}` {base})", t)]
+        raise self.fail(f"str.{name} is not supported", node)
+
+
+def signature_only(prog: Program, api: Api, fn: Func) -> str:
+    return Fn(prog, api, fn).signature(with_locals=False) + ")"
+
+
+def compile_function(prog: Program, api: Api, fn: Func) -> str:
+    return Fn(prog, api, fn).compile()
+
+
+__all__ = ["compile_function", "json", "signature_only"]
