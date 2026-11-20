@@ -9,7 +9,8 @@ in unrealpy-freedoom and brought over (below).
 
 ## Status
 
-The port is in progress. What is here today:
+The port is in progress. The single-player game runs: E1M1 starts in Play-In-Editor and `tests/smoke.py`
+passes. What is here today:
 
 | Part | State |
 | --- | --- |
@@ -18,7 +19,12 @@ The port is in progress. What is here today:
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
 | Micro-benchmarks, with the same loops on the Python game | 21 functions, all results equal |
-| Level geometry, actors, player, weapons, monsters, HUD, menus, saves, lighting, networking | not yet |
+| Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
+| Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
+| Monsters: waking, hunting, attacks, infighting | ported, runs |
+| Doors, lifts, floors, exits, teleports, crushers | ported, runs (teleports untested) |
+| Screen: a text status line and a title screen (Enter starts) | ported, untested (the test editor has no renderer) |
+| Status bar, automap, full menus, cheat console, saves, lighting, networking | not yet |
 
 ## How the Blueprints are written
 
@@ -65,6 +71,21 @@ python tools/ue_mcp.py stop
 
 `python tools/build.py --check` translates without an editor (engine node pins are cached in
 `tools/api_cache.json`); `--all` rewrites every function.
+
+The project's default game mode, `DoomGame`, starts E1M1: press Play in the editor.
+
+## Test
+
+```powershell
+python tests/smoke.py                # in a Play-In-Editor session of the running editor
+python tests/smoke.py maps           # also load and build every map of the data set (minutes)
+```
+
+It checks what the Python game's own end-to-end test (`demo()` in `Python/doom/game.py`) checks, as far as the
+port goes: the level is built and the marine stands on its floor, the monsters run, pickups, doors, kills,
+monster attacks, barrels and their blast, the exit switch, walk-over lines and lifts, weapon aim, infighting,
+waking up, crushers and restarting; and it fires every weapon once. Each step searches the editor log for
+Blueprint script errors. The docstring lists what is adapted or left out, and why.
 
 ## Benchmark
 
