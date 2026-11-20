@@ -25,7 +25,7 @@ passes. The lit (Lumen) mode and the network game are not ported yet. What is he
 | Monsters: waking, hunting, attacks, infighting | ported, runs |
 | Doors, lifts, floors, exits, teleports, crushers | ported, runs (teleports untested) |
 | Screen: status bar, weapon and muzzle flashes, screen flashes, invulnerability tint, automap (IDDT), intermission, episode end | ported, checked on screenshots against the Python game's |
-| Menus (title, new game, load, save), cheat console, saves (quick save and load, autosave at level start) | ported, runs, tested (keys pressed by hand only) |
+| Menus (title, new game, load, save), cheat console, saves (quick save and load, autosave at level start) | ported, tested by calling the functions (the key handling is untested: nothing presses a key) |
 | The menu's lighting rows and sliders | the menu logic is ported; the lit mode they switch is not, so they never show |
 | Lighting (Lumen), networking (co-op, deathmatch, their intermissions) | not yet |
 
