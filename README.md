@@ -18,7 +18,7 @@ passes. What is here today:
 | Data layer: structs, tables, baked maps | done |
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
-| Micro-benchmarks, with the same loops on the Python game | 21 functions, all results equal |
+| Benchmarks against the Python game | 46 functions and a whole-frame scene, all results equal |
 | Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
 | Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
 | Monsters: waking, hunting, attacks, infighting | ported, runs |
@@ -89,20 +89,68 @@ Blueprint script errors. The docstring lists what is adapted or left out, and wh
 
 ## Benchmark
 
-`bench/benches.json` lists the functions. `Blueprints/doom/bench.py` and `bench/python_bench.py` run the same
-loop over each one, on the same map and inputs, and return the time and a checksum of the results.
+The same work is timed in both games: the port's Blueprint functions against the Python game's own functions
+(unrealpy-freedoom, untouched), then whole frames of one scripted scene. Both sides get the same inputs and
+return a checksum of what they computed; a checksum that differs fails the comparison, so the benchmark is
+also the parity test of the port.
 
 ```powershell
-python bench/blueprint_bench.py      # in a Play-In-Editor session of the running editor
-python bench/run_python.py           # starts the Python game (unrealpy-freedoom, untouched) and runs its side
-python bench/compare.py              # the table, and Saved/bench/report.md
+python bench/run_python.py                                        # the Python side (about a minute)
+python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=60   # an editor that steps by a fixed 1/60 s
+python bench/blueprint_bench.py                                   # the Blueprint side, in Play-In-Editor (about 3 minutes)
+python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
 ```
 
-Each time is per call, net of the loop that drives it (the `base` loop named for it). A checksum that
-differs fails the comparison: the benchmark is also the parity test of the port.
+- **Function by function.** `bench/benches.json` lists 46 functions, grouped by the kind of work.
+  `Blueprints/doom/bench.py` and `bench/python_bench.py` run the same loop over each one: `count` calls, best
+  of three, per call, net of the baseline loop named as its `base`. The second half runs on E1M1 loaded again
+  at skill 3 from a seeded generator: the Python side puts the port's generator (`Blueprints/doom/rng.py`) in
+  place of the `random` module's functions, so both games draw the same numbers. Where the two signatures
+  differ (structs for tuples, a player state for "who"), the equivalent is called; the row's note says so.
+- **Whole frames.** E1M1, skill 3, seed 1, every monster awake and hunting, the marine at its start in god
+  mode, 600 frames of 1/60 s, five runs. The engine is paused and the benchmark calls the game's ticks itself
+  (the game mode, the monsters, every other actor whose tick is enabled, the marine), timing them; only the
+  character movement keeps ticking on its own, as engine work. The number is the game's own logic per frame,
+  not the engine's frame. Both sides need the engine to step by the same fixed time for the scene to play out
+  the same: `run_python.py` passes `-UseFixedTimeStep -FPS=60`, and the editor must be started with them.
+- `--trace` on either runner keeps every monster's position after every frame; the report then says how far
+  apart the two sides' monsters ever were.
 
-Both sides run in the same executable (`UnrealEditor`, uncooked): the Python game interpreted, the Blueprints
-as the editor compiles them. Results are in [`bench/results`](bench/results).
+Results of 2026-11-20, [full report](bench/results/2026-11-20-game-editor.md). Both sides ran in the launcher's
+UE 5.9 `UnrealEditor-Cmd.exe`, without a renderer, uncooked: the Python game interpreted (Python 3.11) in
+`-game`, and **the Blueprints in the editor's Blueprint virtual machine**, in a Play-In-Editor session. These
+are not the numbers of a cooked, packaged game.
+
+All 46 checksums agree. Blueprint time over Python time, per call, by kind of work:
+
+| Kind of work | Blueprint / Python |
+| --- | ---: |
+| Loops, level queries, animation tables, sprite lookups | 16x to 114x |
+| Scans over every line, sector, mover or object of the map | 30x to 151x |
+| Monster AI and path search, apart from the two below | 6x to 30x |
+| Monster AI that is mostly a line trace: `sees`, `look` | 1.8x to 3.1x |
+| Calls that are mostly engine work: traces, sprites, materials, aim, blast | 2.3x to 13x |
+| Building mesh sections: `refresh_door`, the level's `build` | 1.0x to 1.6x |
+| Player state: `pickup`, `hurt` | 1.9x to 2.2x |
+| Level setup: `plan_movers`, `build_portals`, `restart` | 4.3x to 41x |
+
+Whole frames, the game's own work in milliseconds per frame (median of five runs; the runs of each side are
+within about 2% of each other):
+
+| Part | Python | Blueprint | Blueprint / Python |
+| --- | ---: | ---: | ---: |
+| Game mode `tick` | 0.126 | 1.109 | 8.8x |
+| 29 monsters' `tick` | 0.598 | 4.548 | 7.6x |
+| Other actors' `tick` (about 23 a frame) | 0.123 | 1.777 | 14.5x |
+| Marine `tick` | 0.004 | 0.024 | 6.1x |
+| **Total** | **0.851** | **7.467** | **8.8x** |
+
+The Python game mode's tick includes 0.038 ms of work the port does not have yet (replicating the level and
+the player state, the invulnerability tint). The scene ends in the same state on both sides in every run:
+kills, monsters' health, the generator's state, and the monsters' positions to within 0.1 map unit.
+
+`tests/smoke.py` wants an editor started the usual way: in one started with `-UseFixedTimeStep`, its
+starting-floor check finds the marine 32 units too high (not investigated).
 
 ## Trademarks
 
