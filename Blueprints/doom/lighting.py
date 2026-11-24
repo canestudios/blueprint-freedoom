@@ -860,7 +860,7 @@ def tick(mode: LevelRuntime, dt: float) -> None:
         if obj in rig.lights:
             continue
         projectile = cast(DoomProjectile, obj)
-        if projectile is not None:  # Python's DoomFireball is never spawned by the game, and is not ported
+        if projectile is not None:
             spec, known = PROJECTILE_LIGHTS.find(projectile.key[:4])
             if known and valid(obj):
                 entry = make_light(Actor.K2_GetActorLocation(obj), spec.colour, spec.units, spec.radius)

@@ -11,7 +11,6 @@ from doom.level import LevelRuntime
 from doom.mode import DoomHangarMode
 from doom.monsters import DoomDemon
 from doom.player import DoomController, DoomMarine
-from doom.projectiles import DoomProjectile
 from doom.rules import AMMO_PICKUPS, COUNT_ITEMS, KEY_PICKUPS, WEAPON_PICKUPS, WEAPONS, music_name
 from doom.world import DoomBarrel, DoomSprite
 
@@ -52,7 +51,7 @@ class DoomPlayerState(PlayerState):
     kills: int = replicated(0)  # this level's score, credited to the marine that earned it
     items: int = replicated(0)
     secret_found: int = replicated(0)
-    frags: int = replicated(0)  # 0 in co-op; deathmatch: kills of others minus suicides
+    frags: int = replicated(0)  # kills of other marines minus suicides, co-op included
     # Deathmatch: how often this marine killed each marine (by start index); its own entry is suicides.
     frag_table: list[int] = replicated([0, 0, 0, 0])
     noclip: bool = rep_notify(False, "on_noclip")
@@ -466,15 +465,12 @@ class DoomGameState(LevelRuntime):
             self.things_scan = self.elapsed
             self.thing_actors.clear()
             for actor in GameplayStatics.GetAllActorsOfClass(ActorClass=DoomSprite):
-                if valid(actor):  # projectiles too (they are sprites): Python lists them twice
+                if valid(actor):  # projectiles too: they are sprites
                     self.thing_actors.append(actor)
             for actor in GameplayStatics.GetAllActorsOfClass(ActorClass=DoomBarrel):
                 if valid(actor):
                     self.thing_actors.append(actor)
             for actor in GameplayStatics.GetAllActorsOfClass(ActorClass=DoomDemon):
-                if valid(actor):
-                    self.thing_actors.append(actor)
-            for actor in GameplayStatics.GetAllActorsOfClass(ActorClass=DoomProjectile):
                 if valid(actor):
                     self.thing_actors.append(actor)
         return self.thing_actors

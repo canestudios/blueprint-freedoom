@@ -141,20 +141,22 @@ def apply_inventory(ps: DoomPlayerState, state: Inventory) -> None:
         ps.weapons.add(weapon)
 
 
-def carry_over(ps: DoomPlayerState) -> Inventory:
-    """What a marine takes to the next map.
-
-    Health, armor, weapons and ammo stay; keys and powerups go, and so does the automap power. A marine
-    that is dead when the exit is used starts the next map like a new one (pistol, 100 health): Python's None,
-    an inventory whose `kept` flag is false here.
-    """
-    if ps.dead:
-        return Inventory()
-    kept = inventory(ps)
+def next_map_inventory(owner: DoomPlayerState) -> Inventory:
+    """What a marine takes to the next map: health, armor, weapons and ammo stay; keys and powerups go, and
+    so does the automap power."""
+    kept = inventory(owner)
     kept.powers = [0.0, 0.0, 0.0, 0.0]  # invulnerability, invisibility, suit, light visor
     kept.berserk = False
     kept.all_map = False
     return kept
+
+
+def carry_over(ps: DoomPlayerState) -> Inventory:
+    """What a network marine takes to the next map. A marine that is dead when the exit is used starts the
+    next map like a new one (pistol, 100 health): Python's None, an inventory whose `kept` flag is false here."""
+    if ps.dead:
+        return Inventory()
+    return next_map_inventory(ps)
 
 
 def ending_music(marker: str) -> str:
@@ -192,9 +194,9 @@ def advance(mode: DoomHangarMode) -> None:
         load_level(mode, marker, mode.skill, players=carried)
         return
     primary = mode.primary()
-    kept = Inventory()  # Python's inventory(mode), which reads the player at this machine
+    kept = Inventory()  # Python's next_map_inventory(mode), which reads the player at this machine
     if primary is not None:
-        kept = inventory(primary)
+        kept = next_map_inventory(primary)
     load_level(mode, marker, mode.skill, kept)
     save_game(mode, 0)
 
@@ -363,7 +365,6 @@ def snapshot(mode: DoomHangarMode) -> DoomSave:
         if isinstance(obj, DoomEffect):
             continue  # Transient decorations do not participate in saved gameplay state.
         role = "enemy" if isinstance(obj, DoomDemon) else "barrel" if isinstance(obj, DoomBarrel) else "item"
-        # Python's "fireball" (DoomFireball) is never spawned by the game, and is not ported.
         if isinstance(obj, DoomProjectile):
             role = "projectile"
         # Python's projectile keeps its shooter as the engine's owner of the actor; the port's as `shooter`.

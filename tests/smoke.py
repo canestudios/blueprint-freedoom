@@ -946,12 +946,18 @@ libcall("campaign", "save_game", mode, 4)
 libcall("campaign", "load_game", mode, 4)
 ps = call(mode, "primary")
 check("a powerup survives a load", abs(call(ps, "power", 0) - 30.0) < 1.0, call(ps, "power", 0))
-call(ps, "set_power", 0, 0.0)
 # The autosave at level start: the next map after an exit is saved to slot 0; after an episode's last map,
-# the ending.
+# the ending. Health stays; powerups, berserk and the automap power end with the map.
+put(ps, "berserk", True)
+put(ps, "all_map", True)
+put(ps, "health", 87)
 put(mode, "won", True)
 libcall("campaign", "advance", mode)
 check("advance loads the next map", get(mode, "marker") == "E1M2" and not get(mode, "won"), get(mode, "marker"))
+ps = call(mode, "primary")
+check("advance keeps health, ends the powerups",
+      get(ps, "health") == 87 and call(ps, "power", 0) == 0 and not get(ps, "berserk") and not get(ps, "all_map"),
+      (get(ps, "health"), call(ps, "power", 0), get(ps, "berserk"), get(ps, "all_map")))
 check("advance saves slot 0", libcall("campaign", "slot_label", 0).startswith("0: E1M2 / SKILL 3 / "),
       libcall("campaign", "slot_label", 0))
 put(mode, "marker", "E1M8")
