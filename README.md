@@ -160,8 +160,11 @@ $ue = "C:\Program Files\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe
 & $ue "$PWD\BlueprintDoom.uproject" 192.168.1.20 -game -windowed -ResX=1280 -ResY=720
 ```
 
-A packaged game takes the same arguments (`BlueprintDoom.exe /Engine/Maps/Entry?listen...`), and `open
-<address>` in the engine console joins from a running game. In the editor, Play-In-Editor with "Play As Listen
+A Development package takes the same arguments (`BlueprintDoom.exe /Engine/Maps/Entry?listen...`), and `open
+<address>` in the engine console joins from a running game. A Shipping package does neither: the engine ignores a
+map or an address on a client build's command line and has no console there, so it would need a menu that hosts
+and joins (the Python game has none either: its `host` and `join` are `-UnrealPyRun` targets, which Shipping
+leaves out). In the editor, Play-In-Editor with "Play As Listen
 Server" and two or more players runs a host and clients in one process. Such an in-process server takes no URL
 options (the play settings' "Server Game Options" are for a server in a process of its own), so the host
 travels to the map with them: `servertravel /Engine/Maps/Entry?match=altdeath` in its console, which is what
