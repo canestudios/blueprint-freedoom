@@ -7,8 +7,8 @@ and under `_frame` the frame comparison (see `frame` in bench/benches.json). Nam
 merge their part into the file already there (a benchmark that changes the level, such as `think`, gives
 another checksum when the ones before it did not run). `--trace` keeps the monsters' positions after every frame.
 
-The frame comparison needs an editor that steps by a fixed 1/60 s, as the Python side does:
-    python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=60
+The frame comparison needs an editor that steps by a fixed 1/30 s, as every side does (a Shipping game takes no -FPS, so its fixed step stays the engine's 1/30 s):
+    python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=30
 """
 
 from __future__ import annotations
@@ -26,6 +26,11 @@ PRELUDE = '''
 import json
 settings = unreal.get_default_object(unreal.GameMapsSettings)
 settings.set_editor_property("game_instance_class", unreal.SoftClassPath("/Game/DoomBP/DoomGlobals.DoomGlobals_C"))
+# A single-player session, whatever tests/net.py or the editor's own settings left (a network game never pauses
+# for its menus, and the frame comparison relies on the title menu holding the game).
+play = unreal.get_default_object(unreal.LevelEditorPlaySettings)
+play.set_editor_property("play_net_mode", unreal.PlayNetMode.PIE_STANDALONE)
+play.set_editor_property("play_number_of_clients", 1)
 les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
 ues = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
 if not les.is_in_play_in_editor():
@@ -158,7 +163,7 @@ def main(argv: list[str]) -> int:
             print(f"frame run {index + 1}: {total * 1e3:.3f} ms/frame, frame gaps {sorted(set(result['gaps']))}, "
                   f"world delta {result['deltas']}, result {result['result']}")
             if result["deltas"][0] != result["deltas"][1]:
-                print("  the editor does not step by a fixed time: start it with -UseFixedTimeStep -FPS=60")
+                print("  the editor does not step by a fixed time: start it with -UseFixedTimeStep -FPS=30")
         merged["_frame"] = {"runs": runs}
     target.write_text(json.dumps(merged, indent=1), encoding="utf-8")
     return 0

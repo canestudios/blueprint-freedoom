@@ -3,7 +3,7 @@
 Runs inside unrealpy-freedoom (nothing in that repository changes):
 
     UnrealEditor-Cmd.exe <unrealpy-freedoom>.uproject -game -nullrhi -unattended -nosplash -nopause
-        -UseFixedTimeStep -FPS=60 -UnrealPyRun=<this file>:main -UnrealPyResult=<result.json>
+        -UseFixedTimeStep -FPS=30 -UnrealPyRun=<this file>:main -UnrealPyResult=<result.json>
 
 with BENCH_SPEC naming bench/benches.json and BENCH_PARTS what to run (`micro`, `frames`, and `trace` to
 keep the monsters' positions after every frame). `python bench/run_python.py` does all of it.
@@ -964,7 +964,9 @@ async def main(_args: list[str]) -> dict[str, Any]:
 
     results: dict[str, Any] = {
         "_python": sys.version,
-        "_compiled": not str(getattr(sys.modules["doom.level"], "__file__", "")).endswith(".py"),
+        # A module Cython compiled loads from an extension (.pyd, .so); source and bytecode do not.
+        "_compiled": str(getattr(sys.modules["doom.level"], "__file__", "")).endswith((".pyd", ".so")),
+        "_loaded_from": str(getattr(sys.modules["doom.level"], "__file__", "")),
         "_engine": str(ue.KismetSystemLibrary.get_engine_version()),
         "_command_line": str(ue.KismetSystemLibrary.get_command_line()),
         "_lighting_supported": lighting.supported(),

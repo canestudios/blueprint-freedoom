@@ -7,6 +7,50 @@ exists to measure one thing: how fast the same logic runs in each language.
 This project is Blueprint-only: no C++ module, no UnrealPy. **It ships no Doom data**; the data set is imported
 in unrealpy-freedoom and brought over (below).
 
+## Results at a glance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bench/frame-dark.svg">
+  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.70 ms (1.3 times faster than UnrealPy), UnrealPy 0.91 ms, Blueprints 1.39 ms (1.5 times slower), Blueprints in the editor 10.30 ms (11.3 times slower).">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bench/functions-dark.svg">
+  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 49 of the 58 functions, 53 with Native modules. Blueprint time over UnrealPy time, median per kind of work: scans over the map 8.2 times, animation and sprites 7.2, bare loops 5.3, network and lit mode 4.5, level setup 3.3, menus, console and saves 3.3, level queries 3.1, monster AI 1.2, calls into the engine 1.1, player state 0.58.">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bench/native-dark.svg">
+  <img src="docs/bench/native-light.svg" width="800" alt="Native modules make the same Python 1.3 times faster on a whole frame. Median gain per kind of work: animation and sprites 1.9 times, network and lit mode 1.7, bare loops 1.6, menus, console and saves 1.5, level queries 1.5, monster AI 1.3, level setup 1.3, scans over the map 1.3, calls into the engine 1.2, player state 1.2.">
+</picture>
+
+Both games run the same functions on the same inputs, and every result matches (the benchmark fails
+otherwise). Every side is a Shipping build except "Blueprints in the editor": the Python game packaged with
+UnrealPy's defaults (its modules as bytecode) and with **Native Modules** (the same modules compiled with Cython),
+and the Blueprint game packaged. What the numbers say:
+
+- **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.91 ms in
+  UnrealPy and 1.39 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
+  pathfinding, string work, plain loops) takes 2× to 19× longer as Blueprints: `targets` 19×,
+  `find_sprite_view` 17×, `secret_total` 12×, `state_frame` 7.2×, `route` 2.9×.
+- **Native Modules make the same Python faster again, unchanged.** Compiled with Cython, the frame takes
+  0.70 ms, half the Blueprints' time, and UnrealPy wins 53 of the 58 functions. Pure Python gains most
+  (`state_frame` 2.5×, `targets` 2.0×), code that calls the engine least (`ray` 1.07×).
+- **Engine work costs about the same.** Where the time goes into the engine, both sides call the same C++:
+  `ray` 1.1×, `refresh_door` 1.0×, the level's `build` 1.1×. Monster AI, which traces lines to the marine,
+  is close: `sees` 0.80× and `look` 0.86× favour the Blueprints, `tick_awake` 1.3× UnrealPy.
+- **Blueprints win at reading and writing engine objects field by field.** Each property of an engine object
+  that Python touches is a trip through UnrealPy's binding; a Blueprint reads it in place. `pickup` and `hurt`,
+  which set several replicated fields of the player state, run 1.5× and 2.0× as fast as Blueprints (1.2× and
+  1.8× against Native). A save's `snapshot` runs 2.2× as fast as a Blueprint as in bytecode Python, because
+  the Python game builds a JSON-ready dict where the port fills a SaveGame object; compiled, Python is ahead
+  again (1.25×).
+- **While you develop, the gap is far wider.** Blueprints in the editor carry debugging data: the frame takes
+  10.30 ms, 11× UnrealPy's, and the median function runs 6.4× slower than in the Shipping game.
+
+The [full report](bench/results/2026-11-24-shipping.md) has every function's times on every side;
+[Benchmark](#benchmark) explains how they are taken.
+
 ## Status
 
 The whole game is ported: the single-player game, the network game (co-op, deathmatch and altdeath on a listen
@@ -18,7 +62,7 @@ server) and the lit (Lumen) mode. `tests/smoke.py` and `tests/net.py` pass. What
 | Data layer: structs, tables, baked maps | done |
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
-| Benchmarks against the Python game | 58 functions (five of the network game and the lit mode) and a whole-frame scene, all results equal, in the editor and in a packaged game |
+| Benchmarks against the Python game | 58 functions (five of the network game and the lit mode) and a whole-frame scene, all results equal, in Shipping packages of both games (UnrealPy with and without Native Modules) and in the editor |
 | Packaging (Win64, launcher engine, no C++) | works (`bench/run_cooked.py` packages into `Saved/StagedBuilds`) |
 | Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
 | Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
@@ -275,17 +319,21 @@ when the shot was taken (neither steps by a fixed time there).
 ## Benchmark
 
 The same work is timed in both games: the port's Blueprint functions against the Python game's own functions
-(unrealpy-freedoom, untouched), then whole frames of one scripted scene. The Blueprints run twice: in the editor,
-and in a packaged (cooked) game. Every side gets the same inputs and returns a checksum of what it computed; a
-checksum that differs from Python's fails the comparison, so the benchmark is also the parity test of the port.
+(unrealpy-freedoom, untouched), then whole frames of one scripted scene. Four sides run it: the Python game in
+two Shipping packages (UnrealPy's defaults, and Native Modules), the Blueprints in a Shipping package, and the
+Blueprints in the editor. Every side gets the same inputs and returns a checksum of what it computed; a checksum
+that differs fails the comparison, so the benchmark is also the parity test of the port. Run it on an idle
+machine: nothing else building, cooking or playing.
 
 ```powershell
-python bench/run_python.py                                        # the Python side (about a minute)
-python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=60   # an editor that steps by a fixed 1/60 s
+python bench/run_packaged_python.py                               # UnrealPy: packages the first time, then about a minute
+python bench/run_packaged_python.py --native                      # UnrealPy Native
+python bench/run_cooked.py --shipping                             # the Blueprints in a Shipping package
+python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=30   # an editor that steps by a fixed 1/30 s
 python bench/blueprint_bench.py                                   # the Blueprints in Play-In-Editor (about 3 minutes)
 python tools/ue_mcp.py stop
-python bench/run_cooked.py                                        # the Blueprints in the packaged game (about a minute, plus packaging)
 python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
+python bench/charts.py                                            # the charts above, from the newest report in bench/results
 ```
 
 - **Function by function.** `bench/benches.json` lists 58 functions, grouped by the kind of work.
@@ -295,19 +343,31 @@ python bench/compare.py --save                                    # Saved/bench/
   place of the `random` module's functions, so both games draw the same numbers. Where the two signatures
   differ (structs for tuples, a player state for "who"), the equivalent is called; the row's note says so.
 - **Whole frames.** E1M1, skill 3, seed 1, every monster awake and hunting, the marine at its start in god
-  mode, 600 frames of 1/60 s, five runs. The engine is paused and the benchmark calls the game's ticks itself
+  mode, 300 frames of 1/30 s, five runs. The engine is paused and the benchmark calls the game's ticks itself
   (the game mode, the monsters, every other actor whose tick is enabled, the marine), timing them; only the
   character movement keeps ticking on its own, as engine work. The number is the game's own logic per frame,
-  not the engine's frame. Every side needs the engine to step by the same fixed time for the scene to play out
-  the same: `run_python.py` and `run_cooked.py` pass `-UseFixedTimeStep -FPS=60`, and the editor must be
-  started with them.
-- **The packaged game.** It has no editor Python, so a Blueprint drives it: the game mode `BenchGame`
-  (`Blueprints/doom/benchrun.py`, the game plus a runner actor) calls the same functions of `bench.py` in the
-  same order, one benchmark or one frame per engine frame, and writes the results to the log. `run_cooked.py`
-  starts the game with `?game=/Game/DoomBP/BenchGame.BenchGame_C` and the list of benchmarks and their counts
-  taken from `benches.json` on the command line, then reads the log back into `Saved/bench/blueprint-cooked.json`.
-- `--trace` on the Python and editor runners keeps every monster's position after every frame; the report then
-  says how far apart the two sides' monsters ever were.
+  not the engine's frame. Every side steps by the same fixed time (`-UseFixedTimeStep`), 1/30 s because a
+  Shipping game takes no `-FPS`. The game's state at the end must match exactly on every side; the monsters'
+  positions, which the engine's movement decides and does not repeat exactly from run to run at that step,
+  within 16 map units (they agree to within 6).
+- **The packaged Python game.** A Shipping game runs only its StartupModule (no `-UnrealPyRun`), so
+  `run_packaged_python.py` packages a copy of unrealpy-freedoom in `Saved/pybench` with the package `doombench`
+  (`bench/packaged/doombench` and `bench/python_bench.py`) as its StartupModule, which writes the results to a
+  file and quits. The copy's `Config/DefaultUnrealPy.ini` picks the flavor: no `NativeModules` (UnrealPy still
+  compiles its own `ue` package with Cython, as every package does), or the game's modules and the benchmarks.
+- **The packaged Blueprint game.** It has no editor Python, so a Blueprint drives it: the game mode spawns
+  `BenchRunner` (`Blueprints/doom/benchrun.py`) when the command line names benchmarks (a Shipping game takes
+  no map URL, so no game mode of its own), and it calls the same functions of `bench.py` in the same order, one
+  benchmark or one frame per engine frame. A Shipping game writes no log: the runner saves its report lines to
+  the save slot `DoomBench`, which `run_cooked.py` reads back into `Saved/bench/blueprint-shipping.json`.
+- `--trace` on the editor runner keeps every monster's position after every frame. `compare.py --all` adds the
+  earlier sides below (the Python game in the editor's executable, the Blueprints in a Development package).
+
+### Earlier results
+
+Before the Shipping builds, the Python side was the editor's executable running the game's source
+(`bench/run_python.py`) and the packaged Blueprints a Development build (`bench/run_cooked.py`), stepping by
+1/60 s. They are kept as they were measured.
 
 Results of 2026-11-20, [full report](bench/results/2026-11-20-game-cooked.md), all on one machine with the
 launcher's UE 5.9, without a renderer:
@@ -359,9 +419,8 @@ ends in the same state on all three sides in every run: kills, monsters' health,
 monsters' positions to within 0.1 map unit (the editor and cooked runs end with every monster at most 0.081 map
 units from the Python runs').
 
-Two fixes came out of the port and went into both games afterwards (the Python game's are on its branch
-`t3/blueprint-benchmark`): a monster's tick read two positions it never used, and loading a save lost the
-powerups' remaining time. [Measured again with them](bench/results/2026-11-20-game-cooked-after-fixes.md), all
+Two fixes came out of the port and went into both games afterwards: a monster's tick read two positions it never
+used, and loading a save lost the powerups' remaining time. [Measured again with them](bench/results/2026-11-20-game-cooked-after-fixes.md), all
 53 checksums still agree and the frame takes 0.752 ms in Python, 7.300 ms in the editor and 1.412 ms cooked
 (the monsters' ticks 0.511, 4.392 and 0.884 ms).
 

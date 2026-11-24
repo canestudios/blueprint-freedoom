@@ -1,15 +1,25 @@
-"""Compare the Python and the Blueprint runs: the functions one by one, then whole frames.
+"""Compare the runs of every side: the functions one by one, then whole frames.
 
-    python bench/compare.py [--save]
+    python bench/compare.py [--save] [--all]
 
-Reads Saved/bench/python.json, blueprint.json (the Blueprints in the editor) and, when it is there,
-blueprint-cooked.json (the Blueprints in a packaged game, bench/run_cooked.py). Prints the report and writes
-Saved/bench/report.md; `--save` also keeps a dated copy in bench/results.
+The sides, each read from Saved/bench when its file is there:
+
+| Side | File | Made by |
+| --- | --- | --- |
+| UnrealPy | python-shipping.json | bench/run_packaged_python.py (Shipping package, game modules as bytecode) |
+| UnrealPy Native | python-native.json | bench/run_packaged_python.py --native (game modules compiled with Cython) |
+| Blueprints | blueprint-shipping.json | bench/run_cooked.py --shipping (Shipping package) |
+| Blueprints in the editor | blueprint.json | bench/blueprint_bench.py (Play-In-Editor) |
+
+With `--all`, also the earlier sides: the Python game in the editor's executable (python.json, bench/run_python.py)
+and the Blueprints in a Development package (blueprint-cooked.json, bench/run_cooked.py). The first side found is
+the reference. Prints the report and writes Saved/bench/report.md; `--save` also keeps a dated copy in
+bench/results.
 
 Per function, times are per call, net of the loop that drives the call (each benchmark names its baseline loop
-in bench/benches.json). A checksum that differs from Python's means the two implementations disagree: the row is
-flagged and the comparison fails, for the editor and the cooked Blueprints alike. The frame comparison fails the
-same way when the scene ends differently on two sides.
+in bench/benches.json). A checksum that differs from the reference's means two implementations disagree: the
+row is flagged and the comparison fails. The frame comparison fails the same way when the scene ends differently
+on two sides.
 """
 
 from __future__ import annotations
@@ -19,6 +29,7 @@ import json
 import platform
 import statistics
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -26,6 +37,55 @@ OUT = REPO / "Saved" / "bench"
 PARTS = ("game mode tick", "monster ticks", "other actors' ticks", "marine tick")
 RESULT_FIELDS = ("kills", "monsters awake", "dead", "monster health", "objects", "generator state",
                  "monster positions", "game clock")
+POSITIONS = RESULT_FIELDS.index("monster positions")
+# The engine moves the monsters (character movement and its collisions), and at a step of 1/30 s it does not
+# repeat itself exactly from one run to the next, on any side; the game's own state must match exactly.
+POSITION_TOLERANCE = 16.0  # map units
+
+
+@dataclass
+class Side:
+    label: str
+    file: str
+    how: str
+    data: dict | None = None
+
+
+SIDES = [
+    Side("UnrealPy", "python-shipping.json",
+         "the Python game (unrealpy-freedoom, unmodified) packaged in **Shipping** with UnrealPy's defaults: its "
+         "modules ship as bytecode, UnrealPy's own `ue` package is compiled with Cython. A copy of the project "
+         "carries the benchmarks as its StartupModule (`bench/run_packaged_python.py`)."),
+    Side("UnrealPy Native", "python-native.json",
+         "the same Shipping package with the game's modules (and the benchmarks) compiled with Cython, UnrealPy's "
+         "**Native Modules** (`bench/run_packaged_python.py --native`)."),
+    Side("Blueprints", "blueprint-shipping.json",
+         "the Blueprints **cooked and packaged in Shipping** (`RunUAT BuildCookRun -clientconfig=Shipping`, the "
+         "engine's precompiled `UnrealGame`); a Blueprint actor the game mode spawns (`BenchRunner`, "
+         "`Blueprints/doom/benchrun.py`) drives the same functions, frame by frame (`bench/run_cooked.py --shipping`). It is the Blueprint "
+         "virtual machine: UE 5 has no nativization."),
+    Side("Blueprints in the editor", "blueprint.json",
+         "the same Blueprints **uncooked, in the editor's Blueprint virtual machine**, in a Play-In-Editor session "
+         "of a headless editor, driven by editor Python (`bench/blueprint_bench.py`). The editor compiles "
+         "Blueprints with debugging data (tracepoints in the bytecode)."),
+]
+EARLIER = [
+    Side("UnrealPy, editor executable", "python.json",
+         "the Python game run by `UnrealEditor-Cmd.exe -game`, uncooked, its modules as source (`bench/run_python.py`)."),
+    Side("Blueprints, Development package", "blueprint-cooked.json",
+         "the Blueprints cooked and packaged in Development (`bench/run_cooked.py`)."),
+]
+
+
+def load(sides: list[Side]) -> list[Side]:
+    found = []
+    for side in sides:
+        path = OUT / side.file
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            side.data = data.get("value", data)
+            found.append(side)
+    return found
 
 
 def per_call(result: dict, name: str) -> float:
@@ -42,23 +102,24 @@ def net(result: dict, name: str, base: str) -> float:
     return max(seconds - per_call(result, base), 1e-12) if base else seconds
 
 
-def micro_rows(spec: dict, python: dict, sides: list[dict]) -> list[tuple]:
-    """Per benchmark: the job, microseconds per call on Python and on each Blueprint side (None where that side
-    did not run it), and the sides whose checksum differs from Python's."""
+def micro_rows(spec: dict, sides: list[Side]) -> list[tuple]:
+    """Per benchmark: the job, microseconds per call on each side (None where that side did not run it), and the
+    sides whose checksum differs from the reference's."""
+    reference = sides[0].data
     rows = []
     for job in spec["benches"]:
         name, base = job["name"], job["base"]
-        if name not in python or name not in sides[0]:
+        if name not in reference:
             continue
-        times = [net(python, name, base) * 1e6]
+        times: list[float | None] = []
         wrong = []
-        for index, side in enumerate(sides):
-            if name not in side:
+        for side in sides:
+            if name not in side.data:
                 times.append(None)
                 continue
-            times.append(net(side, name, base) * 1e6)
-            if not same(python[name]["checksum"], side[name]["checksum"]):
-                wrong.append(index)
+            times.append(net(side.data, name, base) * 1e6)
+            if not same(reference[name]["checksum"], side.data[name]["checksum"]):
+                wrong.append(side.label)
         rows.append((job, times, wrong))
     return rows
 
@@ -70,7 +131,7 @@ def number(us: float | None) -> str:
 
 
 def ratio(a: float | None, b: float | None) -> str:
-    return "-" if a is None or b is None or b <= 0 else f"{a / b:,.1f}x"
+    return "-" if a is None or b is None or b <= 0 else f"{a / b:,.2f}x"
 
 
 def apart(a: list[list[float]], b: list[list[float]]) -> float:
@@ -89,19 +150,24 @@ def spread(values: list[float]) -> str:
     return f"{statistics.median(values):.3f} ({min(values):.3f} to {max(values):.3f})"
 
 
-def frame_section(spec: dict, python: dict, sides: list[tuple[str, dict]]) -> tuple[list[str], bool]:
+def logic(result: list[float]) -> list[float]:
+    """The scene's outcome without the monsters' positions, which the engine decides."""
+    return result[:POSITIONS] + result[POSITIONS + 1:]
+
+
+def frame_section(spec: dict, sides: list[Side]) -> tuple[list[str], bool]:
     frame = spec["frame"]
-    py_runs = python["_frame"]["runs"]
-    side_runs = [(label, side["_frame"]["runs"]) for label, side in sides]
-    counts = ", ".join(f"{len(runs)} {label}" for label, runs in side_runs)
+    runs_of = [(side.label, side.data["_frame"]["runs"]) for side in sides]
+    counts = ", ".join(f"{len(runs)} {label}" for label, runs in runs_of)
+    reference_label, reference_runs = runs_of[0]
     lines = [
         "## Whole frames",
         "",
         f"Freedoom {spec['map']}, skill 3, generator seed {frame['seed']}; every monster awake and hunting, the marine "
         f"standing at its start in god mode. {frame['frames']} frames of {frame['dt'] * 1e3:.3f} ms of game time each "
         f"(the engine steps by the same fixed time), after {frame['settle']} frames in which the engine runs while "
-        f"the game's title menu holds it (the things settle on their floors). Runs: {len(py_runs)} Python, {counts}; "
-        "each from a fresh load of the level.",
+        f"the game's title menu holds it (the things settle on their floors). Runs: {counts}; each from a fresh "
+        "load of the level.",
         "",
         "What is timed, the same way on every side: the engine is paused, so that no actor of the game ticks by "
         "itself, and the benchmark calls in each frame the game mode's `tick`, then the `tick` of every monster, "
@@ -116,81 +182,59 @@ def frame_section(spec: dict, python: dict, sides: list[tuple[str, dict]]) -> tu
         "Milliseconds per frame, the median of the runs' means (lowest to highest run in brackets):",
         "",
     ]
-    py_parts = [run_parts(run) for run in py_runs]
-    parts_of = [[run_parts(run) for run in runs] for _, runs in side_runs]
-    header = "| Part | Python (ms) | " + " | ".join(f"Blueprint {label} (ms)" for label, _ in side_runs)
-    header += " | " + " | ".join(f"{label.capitalize()} / Python" for label, _ in side_runs)
-    if len(side_runs) == 2:
-        header += f" | {side_runs[0][0].capitalize()} / {side_runs[1][0]}"
+    parts_of = [[run_parts(run) for run in runs] for _, runs in runs_of]
+    header = "| Part | " + " | ".join(f"{label} (ms)" for label, _ in runs_of)
+    header += "".join(f" | {label} / {reference_label}" for label, _ in runs_of[1:])
     lines += [header + " |", "| --- |" + " ---: |" * (header.count("|") - 1)]
     for index, part in enumerate((*PARTS, "**total**")):
-        py = statistics.median(p[index] for p in py_parts)
         medians = [statistics.median(p[index] for p in parts) for parts in parts_of]
-        cells = [spread([p[index] for p in py_parts])]
-        cells += [spread([p[index] for p in parts]) for parts in parts_of]
-        cells += [ratio(m, py) for m in medians]
-        if len(medians) == 2:
-            cells.append(ratio(medians[0], medians[1]))
+        cells = [spread([p[index] for p in parts]) for parts in parts_of]
+        cells += [ratio(m, medians[0]) for m in medians[1:]]
         lines.append(f"| {part} | " + " | ".join(cells) + " |")
-    unported = [run.get("unported", 0.0) / len(run["steps"]) * 1e3 for run in py_runs]
-    mode_only = [parts[0] - extra for parts, extra in zip(py_parts, unported, strict=True)]
-    lines += [""] if not any(unported) else [
-        "",
-        f"The Python game mode's tick does work the port does not have yet: it mirrors the level into the replicated "
-        f"game state (`publish`) and encodes the player state for replication (`sync`). Those took {spread(unported)} ms per frame of the Python figure "
-        f"above; the Python game mode's tick without them is {spread(mode_only)} ms per frame.",
-        "",
-    ]
+    lines.append("")
 
     def ticked(runs: list[dict]) -> str:
         return spread([sum(step[4] for step in run["steps"]) / len(run["steps"]) for run in runs])
 
-    lines.append("Other actors ticked per frame on average: Python " + ticked(py_runs) + "".join(
-        f", Blueprint {label} {ticked(runs)}" for label, runs in side_runs) + ".")
+    lines.append("Other actors ticked per frame on average: "
+                 + ", ".join(f"{label} {ticked(runs)}" for label, runs in runs_of) + ".")
     lines.append("")
-    # The scene's outcome: each side's runs must agree with each other and with Python's.
+    # The scene's outcome: the game's state must be the same in every run of every side; the monsters'
+    # positions, which the engine decides, within POSITION_TOLERANCE.
     ok = True
     lines += ["How the scene ended (the last run of each side):", "",
               "| | " + " | ".join(RESULT_FIELDS) + " |", "| --- |" + " ---: |" * len(RESULT_FIELDS)]
-    for label, runs in (("Python", py_runs), *((f"Blueprint {label}", runs) for label, runs in side_runs)):
+    for label, runs in runs_of:
         lines.append(f"| {label} | " + " | ".join(f"{v:g}" for v in runs[-1]["result"]) + " |")
-        if any(run["result"] != runs[0]["result"] for run in runs):
-            ok = False
-            lines.append(f"\n**The {label} runs ended differently from each other.**\n")
     lines.append("")
-    for label, runs in side_runs:
-        if not all(same(a, b) for a, b in zip(py_runs[-1]["result"], runs[-1]["result"], strict=True)):
+    for label, runs in runs_of:
+        if any(logic(run["result"]) != logic(runs[0]["result"]) for run in runs):
             ok = False
-            lines.append(f"**Python and Blueprint {label} ended the scene differently.**")
+            lines.append(f"**The {label} runs ended the game differently from each other.**")
+    for label, runs in runs_of[1:]:
+        if not all(same(a, b) for a, b in zip(logic(reference_runs[-1]["result"]), logic(runs[-1]["result"]),
+                                                 strict=True)):
+            ok = False
+            lines.append(f"**{reference_label} and {label} ended the game differently.**")
         else:
-            lines.append(f"Python and Blueprint {label} ended the scene in the same state, in every run.")
-    # Where the monsters are: at the end of each run, and after every frame when the sides were traced.
+            lines.append(f"{reference_label} and {label} ended the game in the same state in every run: kills, "
+                         "monsters awake and dead, their health, the objects, the generator's state, the clock.")
     lines.append("")
-    for label, runs in side_runs:
-        end = max(apart(py["where"], bp["where"]) for py in py_runs for bp in runs)
-        lines.append(f"Monster positions at the end, Python against Blueprint {label}: the same monster is at most "
-                     f"{end:.3f} map units apart between any run of one side and any run of the other.")
-    if len(side_runs) == 2:
-        (a_label, a_runs), (b_label, b_runs) = side_runs
-        end = max(apart(a["where"], b["where"]) for a in a_runs for b in b_runs)
-        lines.append(f"Blueprint {a_label} against Blueprint {b_label}: at most {end:.3f} map units.")
-    for label, runs in side_runs:
-        if not all("trace" in run for run in py_runs + runs):
-            continue
-
-        def traced(a: dict, b: dict) -> float:
-            return max(apart(p, q) for p, q in zip(a["trace"], b["trace"], strict=True))
-
-        within = max(traced(a, b) for group in (py_runs, runs) for a in group for b in group)
-        closest = [min(traced(py, bp) for bp in runs) for py in py_runs]
-        exact = sum(1 for distance in closest if distance < 0.002)
-        lines.append(
-            f"After every frame (traced, Blueprint {label}): runs of the same side differ by up to {within:.3f} map "
-            f"units (the engine keeps some state from one run to the next); {exact} of the {len(py_runs)} Python "
-            f"runs have a Blueprint run that matches them at every frame to within 0.002 map units, and every Python "
-            f"run is within {max(closest):.3f} map units of some Blueprint run.")
+    lines.append(f"Monster positions at the end (the engine moves the monsters; allowed {POSITION_TOLERANCE:g} map "
+                 "units):")
     lines.append("")
-    for label, runs in (("Python", py_runs), *((f"Blueprint {label}", runs) for label, runs in side_runs)):
+    for index, (label, runs) in enumerate(runs_of):
+        within = max(apart(a["where"], b["where"]) for a in runs for b in runs)
+        lines.append(f"- {label}, its own runs: the same monster at most {within:.3f} map units apart.")
+        if within > POSITION_TOLERANCE:
+            ok = False
+        for other, other_runs in runs_of[index + 1:]:
+            end = max(apart(a["where"], b["where"]) for a in runs for b in other_runs)
+            lines.append(f"- {label} against {other}: at most {end:.3f} map units apart.")
+            if end > POSITION_TOLERANCE:
+                ok = False
+    lines.append("")
+    for label, runs in runs_of:
         gaps = sorted({g for run in runs for g in run["gaps"]})
         deltas = sorted({d for run in runs for d in run.get("deltas", [])})
         lines.append(f"- {label}: engine frames between two timed frames {gaps} (1 is one frame each)"
@@ -201,57 +245,43 @@ def frame_section(spec: dict, python: dict, sides: list[tuple[str, dict]]) -> tu
 
 def main(argv: list[str]) -> int:
     spec = json.loads((REPO / "bench" / "benches.json").read_text(encoding="utf-8"))
-    python = json.loads((OUT / "python.json").read_text(encoding="utf-8"))
-    python = python.get("value", python)
-    editor = json.loads((OUT / "blueprint.json").read_text(encoding="utf-8"))
-    cooked_file = OUT / "blueprint-cooked.json"
-    cooked = json.loads(cooked_file.read_text(encoding="utf-8")) if cooked_file.exists() else None
-    sides: list[tuple[str, dict]] = [("editor", editor)] + ([("cooked", cooked)] if cooked else [])
-    rows = micro_rows(spec, python, [side for _, side in sides])
+    sides = load(SIDES + (EARLIER if "--all" in argv else []))
+    if len(sides) < 2:
+        print("fewer than two sides in Saved/bench: nothing to compare")
+        return 1
+    reference = sides[0]
+    rows = micro_rows(spec, sides)
     today = datetime.date.today().isoformat()
+    first = sides[0].data
     lines = [
-        f"# Blueprint against Python: {today}",
+        f"# UnrealPy against Blueprints: {today}",
         "",
         "## Conditions",
         "",
-        f"- Engine {python.get('_engine', '?')} (Python side), {editor.get('_engine', '?')} (Blueprint editor side)"
-        + (f", {cooked.get('_engine', '?')} (Blueprint cooked side)" if cooked else "")
-        + f", the launcher build, on one machine ({platform.processor() or '?'}, {platform.platform()}).",
-        f"- Python: {python.get('_python', '?').split()[0]}, "
-        f"{'compiled' if python.get('_compiled') else 'interpreted'}, the unmodified Python game (unrealpy-freedoom) "
-        "run by `UnrealEditor-Cmd.exe` in `-game -nullrhi`, the engine stepping by a fixed 1/60 s. Its random "
-        "numbers come from the Blueprint game's generator (installed by the benchmark), seeded the same. Lit mode "
-        f"supported: {python.get('_lighting_supported', '?')} (when it is, the Python game also computes normals "
-        "for every mesh section; the port never does).",
-        "- Blueprint editor: the Blueprints are **uncooked and run by the Blueprint virtual machine of the editor**, "
-        "in a Play-In-Editor session of a headless editor (`UnrealEditor-Cmd.exe -nullrhi`), driven by editor "
-        "Python (`bench/blueprint_bench.py`). The editor compiles Blueprints with debugging data (tracepoints "
-        "in the bytecode).",
+        f"- Engine {first.get('_engine', '?')}, the launcher build, on one machine ({platform.processor() or '?'}, "
+        f"{platform.platform()}), without a renderer (`-nullrhi`), the engine stepping by a fixed 1/30 s "
+        "(`-UseFixedTimeStep`, and `-FPS=30` outside Shipping: a Shipping game takes no -FPS, so its fixed step stays the engine's 1/30 s). Every side runs alone on an otherwise idle machine.",
     ]
-    if cooked:
-        lines.append(
-            "- Blueprint cooked: the same Blueprints, **cooked and packaged** (`RunUAT BuildCookRun -cook -stage -pak "
-            "-clientconfig=Development`, Win64), run by the packaged game (the engine's precompiled Development "
-            "`UnrealGame.exe`) without a renderer, the engine stepping by a fixed 1/60 s; the cook compiles "
-            "Blueprints without debugging data. A Blueprint game mode (`BenchGame`, `Blueprints/doom/benchrun.py`) "
-            "drives the same benchmark functions as the editor side, frame by frame (`bench/run_cooked.py`). Still "
-            "the Blueprint virtual machine: there is no nativization in UE 5.")
+    for side in sides:
+        extra = ""
+        if "_python" in side.data:
+            extra = (f" Python {side.data['_python'].split()[0]}; the game's modules loaded from "
+                     f"`{Path(side.data.get('_loaded_from', '?')).name}` (compiled: {side.data.get('_compiled')}).")
+        lines.append(f"- {side.label}: {side.how}{extra}")
     lines += [
+        "- The Python game draws its random numbers from the Blueprint game's generator (installed by the "
+        "benchmark), seeded the same, so every side computes the same thing.",
         f"- Map: Freedoom {spec['map']}; the second half of the functions run on that map loaded again at skill 3 "
         f"with generator seed {spec['seed']}. Each time is the best of three runs of `count` calls, per call, net of "
         "the loop named as its base.",
-        f"- Command lines: Python `{python.get('_command_line', '?').strip()}`; Blueprint editor "
-        f"`{editor.get('_command_line', '?').strip()}`"
-        + (f"; Blueprint cooked `{cooked.get('_command_line', '?').strip()}`" if cooked else "") + ".",
         "",
         "## Function by function",
         "",
+        f"Microseconds per call; the ratios are each side's time over {reference.label}'s (below 1, faster).",
+        "",
     ]
-    if cooked:
-        header = ("| Function | Calls | Base | Python (us) | Blueprint editor (us) | Blueprint cooked (us) | Editor / Python "
-                  "| Cooked / Python | Editor / cooked | Same result |")
-    else:
-        header = "| Function | Calls | Base | Python (us) | Blueprint (us) | Blueprint / Python | Same result |"
+    header = ("| Function | Calls | Base | " + " | ".join(f"{side.label} (us)" for side in sides)
+              + "".join(f" | {side.label} / {reference.label}" for side in sides[1:]) + " | Same result |")
     rule = "| --- | ---: | --- |" + " ---: |" * (header.count("|") - 5) + " --- |"
     notes: list[str] = []
     for group in spec["groups"]:
@@ -266,25 +296,23 @@ def main(argv: list[str]) -> int:
                 mark = f" [{len(notes)}]"
             base = f"`{job['base']}`" if job["base"] else ""
             cells = [number(t) for t in times] + [ratio(t, times[0]) for t in times[1:]]
-            if cooked:
-                cells.append(ratio(times[1], times[2]))
-            verdict = "yes" if not wrong else "**NO** (" + ", ".join(sides[i][0] for i in wrong) + ")"
+            verdict = "yes" if not wrong else "**NO** (" + ", ".join(wrong) + ")"
             lines.append(f"| `{job['name']}`{mark} | {job['count']:,} | {base} | " + " | ".join(cells)
                          + f" | {verdict} |")
         lines.append("")
     if notes:
         lines += ["Notes:", "", *notes, ""]
     ok = all(not row[2] for row in rows)
-    if "_frame" in python and all("_frame" in side for _, side in sides):
-        frame_lines, frame_ok = frame_section(spec, python, sides)
+    framed = [side for side in sides if "_frame" in side.data]
+    if len(framed) >= 2 and framed[0] is reference:
+        frame_lines, frame_ok = frame_section(spec, framed)
         lines += frame_lines
         ok = ok and frame_ok
     text = "\n".join(lines)
     print(text)
     (OUT / "report.md").write_text(text + "\n", encoding="utf-8")
     if "--save" in argv:
-        kind = "cooked" if cooked else "editor"
-        (REPO / "bench" / "results" / f"{today}-game-{kind}.md").write_text(text + "\n", encoding="utf-8")
+        (REPO / "bench" / "results" / f"{today}-shipping.md").write_text(text + "\n", encoding="utf-8")
     return 0 if ok else 1
 
 

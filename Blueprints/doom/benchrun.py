@@ -2,18 +2,19 @@
 them, so this actor does what bench/blueprint_bench.py does in Play-In-Editor, frame by frame, and writes the
 results to the log.
 
-Start the game with the game mode option `?game=/Game/DoomBP/BenchGame.BenchGame_C` and
+The game mode (`DoomGame`) spawns this runner when the command line has
 
     -BenchMap=E1M1 -BenchSeed=1 -BenchJobs=<name>:<count>[:<scene>];...
     -BenchFrame=<seed>:<dt>:<settle>:<frames>:<runs>
 
 A job with a scene prepares it first (`prepare_<scene>`) and waits 30 frames; no `-BenchJobs` skips the functions,
 no `-BenchFrame` the frame comparison. bench/run_cooked.py builds these from bench/benches.json and reads back the
-log lines that start with `DOOMBENCH`.
+lines that start with `DOOMBENCH`: from the log, or, as a Shipping game writes no log, from the save slot
+`DoomBench`, which the runner writes at each stage (outside the timed calls), so that it also shows how far a run
+got.
 """
 
 from doom import bench, common
-from doom.game import DoomGame
 from doom.mode import DoomHangarMode
 
 
@@ -38,8 +39,24 @@ def num(value: float) -> str:
     return sign + str(mantissa * 100000000.0) + "e" + str(exponent - 8)
 
 
+_lines: list[str] = []  # every report line, saved at each stage
+
+
+class BenchLog(SaveGame):
+    """The report lines, in the save slot `DoomBench`."""
+
+    lines: list[str]
+
+
 def report(text: str) -> None:
     KismetSystemLibrary.PrintString(InString="DOOMBENCH " + text, bPrintToScreen=False, bPrintToLog=True)
+    _lines.append("DOOMBENCH " + text)
+
+
+def save_report() -> None:
+    saved = cast(BenchLog, GameplayStatics.CreateSaveGameObject(BenchLog))
+    saved.lines = _lines
+    GameplayStatics.SaveGameToSlot(saved, "DoomBench", 0)
 
 
 def option(line: str, name: str) -> str:
@@ -183,14 +200,6 @@ def prepare(mode: DoomHangarMode, scene: str, seed: int) -> bool:
     return False
 
 
-class BenchGame(DoomGame):
-    """The game, with the benchmark runner beside it."""
-
-    def begin_play(self) -> None:
-        super().begin_play()
-        spawn(BenchRunner)
-
-
 class BenchRunner(Actor):
     """Runs one step of the benchmarks per frame: a benchmark (its three runs), or one frame of the frame
     comparison. It ticks after everything else in the frame, as editor Python runs after the world's tick."""
@@ -238,6 +247,8 @@ class BenchRunner(Actor):
             self.settle = int(parts[2])
             self.frames = int(parts[3])
             self.runs = int(parts[4])
+        report("begin")
+        save_report()
 
     def tick(self, delta_seconds: float) -> None:
         if self.wait > 0:
@@ -257,6 +268,7 @@ class BenchRunner(Actor):
         elif self.stage == "done":
             self.stage = "quit"
             report("done")
+            save_report()
             KismetSystemLibrary.QuitGame(None, EQuitPreference.Quit, False)
 
     def start(self) -> None:
@@ -269,6 +281,7 @@ class BenchRunner(Actor):
         report("command_line " + KismetSystemLibrary.GetCommandLine())
         if self.jobs:
             report("job setup 1 " + num(bench.setup(self.mode, self.map_name)) + " 0")
+        save_report()
         self.stage = "jobs"
 
     def next_job(self) -> None:
@@ -295,6 +308,7 @@ class BenchRunner(Actor):
             report("job " + name + " " + str(count) + " " + num(best) + " " + num(checksum))
         else:
             report("error unknown benchmark " + name)
+        save_report()
         self.job += 1
 
     def next_run(self) -> None:
@@ -336,6 +350,7 @@ class BenchRunner(Actor):
             x, y = common.xy(enemy)
             where = where + " " + num(x) + " " + num(y)
         report(where)
+        save_report()
         bench.frame_end(self.mode)
         self.run += 1
         self.stage = "frames"

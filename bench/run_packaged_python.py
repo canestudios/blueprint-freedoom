@@ -1,0 +1,154 @@
+"""Run the benchmarks in a packaged Shipping build of the Python game, its modules as bytecode or compiled.
+
+    python bench/run_packaged_python.py [--native] [--package | --package-only] [--micro | --frames]
+                                        [--source <unrealpy-freedoom checkout>]
+
+A Shipping game runs only its StartupModule, so the benchmarks are packaged into the game. That happens in a copy
+of the project (Saved/pybench/UnrealPyDoom), never in unrealpy-freedoom: its tracked files from `git archive`,
+links to its plugins and content, its extracted Freedoom data (copied: UnrealPy stages no linked folder; without
+what only the import reads, as the web build), and the package `doombench` (bench/packaged/doombench and
+bench/python_bench.py) as the StartupModule. The copy's own `Config/DefaultUnrealPy.ini` picks the flavor (a
+BuildCookRun -CustomConfig does not reach UnrealPy's staging):
+
+- bytecode (UnrealPy's default): the game's modules ship as bytecode (`NativeModules` emptied). UnrealPy still
+  compiles its own `ue` package with Cython, as every package does.
+- `--native` (UnrealPy Native): the game's modules and the benchmarks compiled with Cython (`NativeModules`).
+
+Packages with the plugin's `unrealpy package --config Shipping` when the flavor has no package yet or with
+`--package` (`--package-only` stops there), then starts the game without a renderer, stepping by a fixed 1/30 s.
+Writes Saved/bench/python-shipping.json (bytecode) or python-native.json in the form of python.json.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+COPY = REPO / "Saved" / "pybench" / "UnrealPyDoom"
+OUT = REPO / "Saved" / "bench"
+# Linked into the copy rather than copied: git ignores them in unrealpy-freedoom.
+LINKS = ("Plugins/UnrealPy", "Plugins/ScriptCore", "Content")
+DATA = "Python/doom_local_freedoom1"
+DATA_SKIP = {"music", "sounds", "sprites", "saves"}  # the game reads these from Content, as on the web
+STARTUP = "StartupModule=doom.game:play"
+NATIVE = "+NativeModules=doom.*"
+FLAVORS = {"bytecode": "python-shipping.json", "native": "python-native.json"}
+
+
+def link(path: Path, target: Path) -> None:
+    if path.exists() or path.is_junction():
+        if path.is_junction() and Path(os.path.realpath(path)) == Path(os.path.realpath(target)):
+            return
+        if path.is_junction():
+            path.rmdir()
+        else:
+            raise SystemExit(f"{path} exists and is not a link")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+
+
+def prepare_copy(source: Path, flavor: str) -> None:
+    """The copy of the project at the source's committed state, with the benchmark package and the flavor's
+    settings."""
+    archive = subprocess.run(["git", "-C", str(source), "archive", "HEAD"], check=True, capture_output=True).stdout
+    for tracked in ("Python/doom", "Config", "Source"):
+        shutil.rmtree(COPY / tracked, ignore_errors=True)  # files deleted in the source go too
+    COPY.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(COPY, filter="data")
+    for relative in LINKS:
+        link(COPY / relative, Path(os.path.realpath(source / relative)))
+    data = COPY / DATA
+    if data.is_junction():
+        data.rmdir()  # the link only, never its target
+    shutil.rmtree(data, ignore_errors=True)
+    shutil.copytree(source / DATA, data,
+                    ignore=lambda folder, names: DATA_SKIP & set(names) if Path(folder) == source / DATA else set())
+    bench = COPY / "Python" / "doombench"
+    shutil.rmtree(bench, ignore_errors=True)
+    shutil.copytree(REPO / "bench" / "packaged" / "doombench", bench)
+    shutil.copyfile(REPO / "bench" / "python_bench.py", bench / "python_bench.py")
+    config = COPY / "Config" / "DefaultUnrealPy.ini"
+    text = config.read_text(encoding="utf-8")
+    if text.count(STARTUP) != 1 or text.count(NATIVE) != 1:
+        raise SystemExit(f"{config}: expected one {STARTUP!r} and one {NATIVE!r}")
+    text = text.replace(STARTUP, "StartupModule=doombench:main")
+    text = text.replace(NATIVE, NATIVE + "\n+NativeModules=doombench.*" if flavor == "native" else "")
+    config.write_text(text, encoding="utf-8")
+
+
+def archive_dir(flavor: str) -> Path:
+    return COPY / "Saved" / f"Packaged-{flavor}"
+
+
+def game(flavor: str) -> Path:
+    return archive_dir(flavor) / "Windows" / "UnrealPyDoom.exe"
+
+
+def package(flavor: str) -> int:
+    log = OUT / f"package-python-{flavor}.log"
+    launcher = Path(os.path.realpath(COPY / "Plugins" / "UnrealPy")) / "Tools" / "unrealpy.cmd"
+    command = [str(launcher), "package", "--config", "Shipping", "--archive-dir", str(archive_dir(flavor))]
+    print(f"packaging the {flavor} flavor (log in {log})")
+    with log.open("w", encoding="utf-8", errors="replace") as out:
+        code = subprocess.run(command, cwd=COPY, stdout=out, stderr=subprocess.STDOUT).returncode
+    if code != 0:
+        print(f"packaging failed: exit {code}; see {log}")
+    return code
+
+
+def main(argv: list[str]) -> int:
+    flavor = "native" if "--native" in argv else "bytecode"
+    source = Path(argv[argv.index("--source") + 1]) if "--source" in argv else REPO.parent / "unrealpy-freedoom"
+    parts = [part for part in ("micro", "frames") if f"--{part}" in argv] or ["micro", "frames"]
+    OUT.mkdir(parents=True, exist_ok=True)
+    if "--package" in argv or "--package-only" in argv or not game(flavor).exists():
+        prepare_copy(source, flavor)
+        code = package(flavor)
+        if code != 0 or "--package-only" in argv:
+            return code
+    target = OUT / FLAVORS[flavor]
+    previous = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    fresh = OUT / f"python-{flavor}-run.json"
+    fresh.unlink(missing_ok=True)
+    env = dict(
+        os.environ, DOOM_IWAD="freedoom1", BENCH_SPEC=str(REPO / "bench" / "benches.json"),
+        BENCH_PARTS=",".join(parts), BENCH_RESULT=str(fresh),
+    )
+    command = [
+        str(game(flavor)), "-nullrhi", "-unattended", "-nosplash", "-nopause",
+        # Every frame advances the game by exactly 1/30 s, as on the other sides (a Shipping game takes no -FPS, so its fixed step stays the engine's 1/30 s).
+        "-UseFixedTimeStep", "-FPS=30",
+    ]
+    print(f"running the packaged {flavor} game")
+    try:
+        code = subprocess.run(command, cwd=game(flavor).parent, env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=3 * 3600).returncode
+    except subprocess.TimeoutExpired:
+        subprocess.run(["taskkill", "/F", "/IM", "UnrealPyDoom-Win64-Shipping.exe"], capture_output=True)
+        print("the game did not finish within three hours")
+        return 1
+    result = json.loads(fresh.read_text(encoding="utf-8")) if fresh.exists() else {}
+    value = result.get("value")
+    if not isinstance(value, dict):
+        print(f"exit {code}; no result: {json.dumps(result)[:4000]}")
+        return code or 1
+    merged = previous if len(parts) < 2 else {}
+    if "frames" in parts:
+        merged.pop("_frame", None)
+    merged.update(value)
+    target.write_text(json.dumps(merged, indent=1), encoding="utf-8")
+    fresh.unlink()
+    print(f"exit {code}; compiled modules: {value.get('_compiled')} ({value.get('_loaded_from')}); results in {target}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -37,8 +37,8 @@ def main(argv: list[str]) -> int:
         str(ENGINE / "Engine" / "Binaries" / "Win64" / "UnrealEditor-Cmd.exe"),
         str(source / "UnrealPyDoom.uproject"),
         "-game", "-nullrhi", "-unattended", "-nosplash", "-nopause",
-        # Every frame advances the game by exactly 1/60 s, as in the editor that runs the Blueprint side.
-        "-UseFixedTimeStep", "-FPS=60",
+        # Every frame advances the game by exactly 1/30 s, as on the other sides (a Shipping game takes no -FPS, so its fixed step stays the engine's 1/30 s).
+        "-UseFixedTimeStep", "-FPS=30",
         f"-UnrealPyRun={REPO / 'bench' / 'python_bench.py'}:main",
         f"-UnrealPyResult={fresh}",
         f"-abslog={out / 'python.log'}",

@@ -8,6 +8,7 @@ host's address (`open 127.0.0.1`, or the address as the map on the command line)
 """
 
 from doom import net
+from doom.benchrun import BenchRunner, option
 from doom.hud import DoomHUD
 from doom.mode import DoomHangarMode
 from doom.player import DoomController, DoomMarine
@@ -30,3 +31,7 @@ class DoomGame(GameModeBase):
         # The simulation first: `mode_now` finds it before the game state, which a server also has.
         spawn(DoomHangarMode)
         spawn(DoomGameState)
+        # bench/run_cooked.py asks for the benchmarks on the command line: a Shipping game takes no map URL
+        # from there, so they cannot have a game mode of their own.
+        if option(KismetSystemLibrary.GetCommandLine(), "BenchMap") != "":
+            spawn(BenchRunner)
