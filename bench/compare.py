@@ -9,10 +9,10 @@ The sides, each read from Saved/bench when its file is there:
 | UnrealPy | python-shipping.json | bench/run_packaged_python.py (Shipping package, game modules as bytecode) |
 | UnrealPy Native | python-native.json | bench/run_packaged_python.py --native (game modules compiled with Cython) |
 | Blueprints | blueprint-shipping.json | bench/run_cooked.py --shipping (Shipping package) |
-| Blueprints in the editor | blueprint.json | bench/blueprint_bench.py (Play-In-Editor) |
 
-With `--all`, also the earlier sides: the Python game in the editor's executable (python.json, bench/run_python.py)
-and the Blueprints in a Development package (blueprint-cooked.json, bench/run_cooked.py). The first side found is
+With `--all`, also the sides that are not Shipping builds: the Blueprints in the editor (blueprint.json,
+bench/blueprint_bench.py), the Python game in the editor's executable (python.json, bench/run_python.py) and the
+Blueprints in a Development package (blueprint-cooked.json, bench/run_cooked.py). The first side found is
 the reference. Prints the report and writes Saved/bench/report.md; `--save` also keeps a dated copy in
 bench/results.
 
@@ -64,12 +64,12 @@ SIDES = [
          "engine's precompiled `UnrealGame`); a Blueprint actor the game mode spawns (`BenchRunner`, "
          "`Blueprints/doom/benchrun.py`) drives the same functions, frame by frame (`bench/run_cooked.py --shipping`). It is the Blueprint "
          "virtual machine: UE 5 has no nativization."),
+]
+EARLIER = [
     Side("Blueprints in the editor", "blueprint.json",
          "the same Blueprints **uncooked, in the editor's Blueprint virtual machine**, in a Play-In-Editor session "
          "of a headless editor, driven by editor Python (`bench/blueprint_bench.py`). The editor compiles "
          "Blueprints with debugging data (tracepoints in the bytecode)."),
-]
-EARLIER = [
     Side("UnrealPy, editor executable", "python.json",
          "the Python game run by `UnrealEditor-Cmd.exe -game`, uncooked, its modules as source (`bench/run_python.py`)."),
     Side("Blueprints, Development package", "blueprint-cooked.json",

@@ -11,7 +11,7 @@ in unrealpy-freedoom and brought over (below).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/frame-dark.svg">
-  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.70 ms (1.3 times faster than UnrealPy), UnrealPy 0.91 ms, Blueprints 1.39 ms (1.5 times slower), Blueprints in the editor 10.30 ms (11.3 times slower).">
+  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.70 ms (1.3 times faster than UnrealPy), UnrealPy 0.91 ms, Blueprints 1.39 ms (1.5 times slower).">
 </picture>
 
 <picture>
@@ -25,9 +25,9 @@ in unrealpy-freedoom and brought over (below).
 </picture>
 
 Both games run the same functions on the same inputs, and every result matches (the benchmark fails
-otherwise). Every side is a Shipping build except "Blueprints in the editor": the Python game packaged with
-UnrealPy's defaults (its modules as bytecode) and with **Native Modules** (the same modules compiled with Cython),
-and the Blueprint game packaged. What the numbers say:
+otherwise). Every side is a Shipping build: the Python game packaged with UnrealPy's defaults (its modules as
+bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged.
+What the numbers say:
 
 - **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.91 ms in
   UnrealPy and 1.39 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
@@ -45,8 +45,6 @@ and the Blueprint game packaged. What the numbers say:
   1.8× against Native). A save's `snapshot` runs 2.2× as fast as a Blueprint as in bytecode Python, because
   the Python game builds a JSON-ready dict where the port fills a SaveGame object; compiled, Python is ahead
   again (1.25×).
-- **While you develop, the gap is far wider.** Blueprints in the editor carry debugging data: the frame takes
-  10.30 ms, 11× UnrealPy's, and the median function runs 6.4× slower than in the Shipping game.
 
 The [full report](bench/results/2026-11-24-shipping.md) has every function's times on every side;
 [Benchmark](#benchmark) explains how they are taken.
@@ -62,7 +60,7 @@ server) and the lit (Lumen) mode. `tests/smoke.py` and `tests/net.py` pass. What
 | Data layer: structs, tables, baked maps | done |
 | `rules`, `animation`, `visual`, `dataset`, `common` (logic) | ported |
 | `level`: sector queries; `mode`: pathfinding, noise; `specials`: planning | ported |
-| Benchmarks against the Python game | 58 functions (five of the network game and the lit mode) and a whole-frame scene, all results equal, in Shipping packages of both games (UnrealPy with and without Native Modules) and in the editor |
+| Benchmarks against the Python game | 58 functions (five of the network game and the lit mode) and a whole-frame scene, all results equal, in Shipping packages of both games (UnrealPy with and without Native Modules) |
 | Packaging (Win64, launcher engine, no C++) | works (`bench/run_cooked.py` packages into `Saved/StagedBuilds`) |
 | Level geometry, sprites, items, barrels, effects | ported, runs (every Freedoom map builds) |
 | Marine, controller, player state, weapons, projectiles | ported, runs (keyboard and mouse input untested) |
@@ -322,9 +320,8 @@ when the shot was taken (neither steps by a fixed time there).
 ## Benchmark
 
 The same work is timed in both games: the port's Blueprint functions against the Python game's own functions
-(unrealpy-freedoom, untouched), then whole frames of one scripted scene. Four sides run it: the Python game in
-two Shipping packages (UnrealPy's defaults, and Native Modules), the Blueprints in a Shipping package, and the
-Blueprints in the editor. Every side gets the same inputs and returns a checksum of what it computed; a checksum
+(unrealpy-freedoom, untouched), then whole frames of one scripted scene, in Shipping builds: the Python game in
+two packages (UnrealPy's defaults, and Native Modules) and the Blueprints in one. Every side gets the same inputs and returns a checksum of what it computed; a checksum
 that differs fails the comparison, so the benchmark is also the parity test of the port. Run it on an idle
 machine: nothing else building, cooking or playing.
 
@@ -332,9 +329,6 @@ machine: nothing else building, cooking or playing.
 python bench/run_packaged_python.py                               # UnrealPy: packages the first time, then about a minute
 python bench/run_packaged_python.py --native                      # UnrealPy Native
 python bench/run_cooked.py --shipping                             # the Blueprints in a Shipping package
-python tools/ue_mcp.py start -nullrhi -UseFixedTimeStep -FPS=30   # an editor that steps by a fixed 1/30 s
-python bench/blueprint_bench.py                                   # the Blueprints in Play-In-Editor (about 3 minutes)
-python tools/ue_mcp.py stop
 python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
 python bench/charts.py                                            # the charts above, from the newest report in bench/results
 ```
@@ -363,8 +357,9 @@ python bench/charts.py                                            # the charts a
   no map URL, so no game mode of its own), and it calls the same functions of `bench.py` in the same order, one
   benchmark or one frame per engine frame. A Shipping game writes no log: the runner saves its report lines to
   the save slot `DoomBench`, which `run_cooked.py` reads back into `Saved/bench/blueprint-shipping.json`.
-- `--trace` on the editor runner keeps every monster's position after every frame. `compare.py --all` adds the
-  earlier sides below (the Python game in the editor's executable, the Blueprints in a Development package).
+- The Blueprints also run in the editor (`bench/blueprint_bench.py`, in an editor started with
+  `-nullrhi -UseFixedTimeStep -FPS=30`; `--trace` keeps every monster's position after every frame), and
+  `compare.py --all` adds that side and the earlier ones below. None of them is a Shipping build.
 
 ### Earlier results
 

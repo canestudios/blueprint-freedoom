@@ -5,7 +5,7 @@
 
 Writes, in docs/bench, each as -light.svg and -dark.svg:
 
-- frame: one frame of game logic on every side;
+- frame: one frame of game logic on each Shipping side;
 - functions: every function, the Blueprint time over UnrealPy's, by kind of work;
 - native: what compiling the game's modules with Cython (UnrealPy Native) gains, by kind of work.
 """
@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "bench"
 FONT = 'system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'
-PY, NATIVE, BP, EDITOR = "UnrealPy", "UnrealPy Native", "Blueprints", "Blueprints in the editor"
+PY, NATIVE, BP = "UnrealPy", "UnrealPy Native", "Blueprints"
 
 # UnrealPy's two flavors are two steps of one blue (an ordinal pair, Native the stronger); Blueprints recede.
 THEMES = {
@@ -94,7 +94,7 @@ def read_report(path: Path) -> tuple[list[Bench], dict[str, float]]:
         elif line.startswith("| **total**") and section == "Whole frames":
             row = cells(line)
             frame = {side: number(row[i]) for side, i in columns.items()}
-    missing = {PY, NATIVE, BP, EDITOR} - set(frame)
+    missing = {PY, NATIVE, BP} - set(frame)
     if not benches or missing:
         raise SystemExit(f"{path}: no function table, or no frame total for {sorted(missing)}")
     return benches, frame
@@ -154,13 +154,13 @@ def header(body: list[str], theme: dict[str, str], title: str, lines: list[str],
 
 def frame_chart(frame: dict[str, float], theme: dict[str, str]) -> str:
     width, left, plot = 800, 28, 250
-    top_ms = math.ceil(frame[EDITOR] / 2) * 2
+    step = 0.25
+    top_ms = math.ceil(max(frame[side] for side in (PY, NATIVE, BP)) / step) * step
     scale = 340 / top_ms
     rows = [
         (NATIVE, "game modules compiled with Cython", theme["native"]),
         (PY, "game modules as bytecode (the default)", theme["python"]),
         (BP, "the same game in Blueprints", theme["blueprint"]),
-        (EDITOR, "while you develop (Play-In-Editor)", theme["blueprint"]),
     ]
     faster = frame[BP] / frame[PY]
     title = f"UnrealPy runs the game's logic {faster:.1f}× faster than Blueprints"
@@ -169,12 +169,13 @@ def frame_chart(frame: dict[str, float], theme: dict[str, str]) -> str:
         "One frame of game logic with 29 monsters hunting, in milliseconds: shorter is faster.",
         "Shipping builds of both games; the same functions on every side, ending in the same state.",
     ])
+    ticks = [round(i * step, 2) for i in range(int(round(top_ms / step)) + 1)]
     top, pitch, thick = 120, 52, 24
     axis_y = top + pitch * len(rows) - 8
-    for ms in range(0, top_ms + 1, 2):
+    for ms in ticks:
         x = plot + ms * scale
         body.append(f'<line x1="{x:.1f}" y1="{top - 8}" x2="{x:.1f}" y2="{axis_y}" stroke="{theme["grid"]}"/>')
-        body.append(text(x, axis_y + 18, f"{ms} ms" if ms else "0", 12, theme["muted"], "middle"))
+        body.append(text(x, axis_y + 18, f"{ms:g} ms" if ms else "0", 12, theme["muted"], "middle"))
     body.append(f'<line x1="{plot}" y1="{top - 8}" x2="{plot}" y2="{axis_y}" stroke="{theme["baseline"]}"/>')
     for i, (name, detail, fill) in enumerate(rows):
         y = top + i * pitch
