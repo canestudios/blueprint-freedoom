@@ -1,6 +1,6 @@
 """Run the benchmarks in a packaged Shipping build of the Python game, its modules as bytecode or compiled.
 
-    python bench/run_packaged_python.py [--native] [--package | --package-only] [--micro | --frames]
+    python bench/run_packaged_python.py [--native | --typed] [--package | --package-only] [--micro | --frames]
                                         [--source <unrealpy-freedoom checkout>]
 
 A Shipping game runs only its StartupModule, so the benchmarks are packaged into the game. That happens in a copy
@@ -13,10 +13,15 @@ BuildCookRun -CustomConfig does not reach UnrealPy's staging):
 - bytecode (UnrealPy's default): the game's modules ship as bytecode (`NativeModules` emptied). UnrealPy still
   compiles its own `ue` package with Cython, as every package does.
 - `--native` (UnrealPy Native): the game's modules and the benchmarks compiled with Cython (`NativeModules`).
+- `--typed`: everything UnrealPy can compile, compiled with Cython's annotation typing (`NativeAnnotationTyping`):
+  the game's modules but doom.wad (below), the benchmarks, UnrealPy's `ue` package and `typing_extensions`, from
+  canestudios' fork whose annotations hold at run time (4.16.0's do not). NumPy ships its own compiled modules;
+  the standard library is the engine's.
 
 Packages with the plugin's `unrealpy package --config Shipping` when the flavor has no package yet or with
 `--package` (`--package-only` stops there), then starts the game without a renderer, stepping by a fixed 1/30 s.
-Writes Saved/bench/python-shipping.json (bytecode) or python-native.json in the form of python.json.
+Writes Saved/bench/python-shipping.json (bytecode), python-native.json or python-typed.json in the form of
+python.json.
 """
 
 from __future__ import annotations
@@ -39,7 +44,25 @@ DATA = "Python/doom_local_freedoom1"
 DATA_SKIP = {"music", "sounds", "sprites", "saves"}  # the game reads these from Content, as on the web
 STARTUP = "StartupModule=doom.game:play"
 NATIVE = "+NativeModules=doom.*"
-FLAVORS = {"bytecode": "python-shipping.json", "native": "python-native.json"}
+FLAVORS = {"bytecode": "python-shipping.json", "native": "python-native.json", "typed": "python-typed.json"}
+# What each flavor adds to the project's NativeModules line (the bytecode flavor removes it).
+FLAVOR_SETTINGS = {
+    "native": ["+NativeModules=doombench.*"],
+    "typed": [
+        "+NativeModules=doombench.*",
+        "+NativeDependencies=typing_extensions",
+        "+NativeAnnotationTyping=doombench.*",
+        "+NativeAnnotationTyping=ue.*",
+        "+NativeAnnotationTyping=typing_extensions",
+    ],
+}
+# Game modules the typed flavor compiles without annotation typing: Cython cannot compile doom.wad typed (its sRGB
+# curve raises a double to a double, which Cython types as complex and then fails to turn into a float).
+UNTYPED = {"wad"}
+# typing_extensions 4.16.0 with annotations that hold under annotation typing (typed, 4.16.0's own import raises
+# TypeError): branch cython-annotation-typing-4.16.0 of canestudios' fork, version 4.16.0+cython.1.
+TYPING_EXTENSIONS_FORK = ("https://github.com/canestudios/typing_extensions",
+                          "7ec0546de713865eb4391a66a4b5c548d51ba274")
 
 
 def link(path: Path, target: Path) -> None:
@@ -80,8 +103,19 @@ def prepare_copy(source: Path, flavor: str) -> None:
     if text.count(STARTUP) != 1 or text.count(NATIVE) != 1:
         raise SystemExit(f"{config}: expected one {STARTUP!r} and one {NATIVE!r}")
     text = text.replace(STARTUP, "StartupModule=doombench:main")
-    text = text.replace(NATIVE, NATIVE + "\n+NativeModules=doombench.*" if flavor == "native" else "")
+    added = list(FLAVOR_SETTINGS.get(flavor, []))
+    if flavor == "typed":
+        modules = sorted(path.stem for path in (COPY / "Python" / "doom").glob("*.py"))
+        added += [f"+NativeAnnotationTyping=doom.{name}" for name in modules if name not in UNTYPED | {"__init__"}]
+    text = text.replace(NATIVE, "\n".join([NATIVE, *added]) if added else "")
     config.write_text(text, encoding="utf-8")
+    if flavor == "typed":
+        url, rev = TYPING_EXTENSIONS_FORK
+        pyproject = COPY / "pyproject.toml"
+        pyproject.write_text(pyproject.read_text(encoding="utf-8")
+                             + f'\n[tool.uv.sources]\ntyping-extensions = {{ git = "{url}", rev = "{rev}" }}\n',
+                             encoding="utf-8")
+        subprocess.run(["uv", "lock", "-q"], cwd=COPY, check=True)  # packaging syncs with --locked
 
 
 def archive_dir(flavor: str) -> Path:
@@ -105,7 +139,7 @@ def package(flavor: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    flavor = "native" if "--native" in argv else "bytecode"
+    flavor = "typed" if "--typed" in argv else "native" if "--native" in argv else "bytecode"
     source = Path(argv[argv.index("--source") + 1]) if "--source" in argv else REPO.parent / "unrealpy-freedoom"
     parts = [part for part in ("micro", "frames") if f"--{part}" in argv] or ["micro", "frames"]
     OUT.mkdir(parents=True, exist_ok=True)

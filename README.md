@@ -36,6 +36,12 @@ What the numbers say:
 - **Native Modules make the same Python faster again, unchanged.** Compiled with Cython, the frame takes
   0.70 ms, half the Blueprints' time, and UnrealPy wins 53 of the 58 functions. Pure Python gains most
   (`state_frame` 2.5×, `targets` 2.0×), code that calls the engine least (`ray` 1.07×).
+- **Cython's annotation typing does not speed it up.** With every module UnrealPy can compile compiled with
+  annotation typing (**Native Annotation Typing**: the game's modules, UnrealPy's `ue` package,
+  `typing_extensions`), the frame takes the same time within 3% (0.70 ms against 0.69 ms untyped) and the median
+  function is 1% slower. Functions that take numbers but work on the map's Python lists and dicts get slower, up
+  to 1.8× (`sector_at`): a typed number becomes a C double, and turns back into a new Python object wherever it
+  meets one. [Report](bench/results/2026-11-24-annotation-typing.md).
 - **Engine work costs about the same.** Where the time goes into the engine, both sides call the same C++:
   `ray` 1.1×, `refresh_door` 1.0×, the level's `build` 1.1×. Monster AI, which traces lines to the marine,
   is close: `sees` 0.80× and `look` 0.86× favour the Blueprints, `tick_awake` 1.3× UnrealPy.
@@ -335,6 +341,7 @@ machine: nothing else building, cooking or playing.
 python bench/run_packaged_python.py                               # UnrealPy: packages the first time, then about a minute
 python bench/run_packaged_python.py --native                      # UnrealPy Native
 python bench/run_cooked.py --shipping                             # the Blueprints in a Shipping package
+python bench/run_packaged_python.py --typed                       # optional: UnrealPy Native with annotation typing
 python bench/compare.py --save                                    # Saved/bench/report.md, and a dated copy in bench/results
 python bench/charts.py                                            # the charts above, from the newest report in bench/results
 ```
@@ -357,7 +364,14 @@ python bench/charts.py                                            # the charts a
   `run_packaged_python.py` packages a copy of unrealpy-freedoom in `Saved/pybench` with the package `doombench`
   (`bench/packaged/doombench` and `bench/python_bench.py`) as its StartupModule, which writes the results to a
   file and quits. The copy's `Config/DefaultUnrealPy.ini` picks the flavor: no `NativeModules` (UnrealPy still
-  compiles its own `ue` package with Cython, as every package does), or the game's modules and the benchmarks.
+  compiles its own `ue` package with Cython, as every package does), or the game's modules and the benchmarks,
+  or (`--typed`) all of them and `typing_extensions` with annotation typing. Annotation typing takes an annotation
+  at its word (a built-in type means exactly that type; `float` becomes a C double), so it needs annotations that
+  hold at run time: the game's did once its sector graphs were annotated `defaultdict` (unrealpy-freedoom
+  6c7d66b), and `typing_extensions` comes from canestudios' fork (`4.16.0+cython.1`), whose 4.16.0 raised at
+  import. Only `doom.wad` stays untyped: Cython cannot compile its sRGB curve typed. With `BENCH_KEEP_GOING` set,
+  `python_bench.py` records the traceback of a benchmark that raises and goes on, which shows every function a
+  build breaks in one run.
 - **The packaged Blueprint game.** It has no editor Python, so a Blueprint drives it: the game mode spawns
   `BenchRunner` (`Blueprints/doom/benchrun.py`) when the command line names benchmarks (a Shipping game takes
   no map URL, so no game mode of its own), and it calls the same functions of `bench.py` in the same order, one

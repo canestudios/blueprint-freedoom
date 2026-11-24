@@ -8,6 +8,7 @@ The sides, each read from Saved/bench when its file is there:
 | --- | --- | --- |
 | UnrealPy | python-shipping.json | bench/run_packaged_python.py (Shipping package, game modules as bytecode) |
 | UnrealPy Native | python-native.json | bench/run_packaged_python.py --native (game modules compiled with Cython) |
+| UnrealPy Native, typed | python-typed.json | bench/run_packaged_python.py --typed (all compiled, annotations typed) |
 | Blueprints | blueprint-shipping.json | bench/run_cooked.py --shipping (Shipping package) |
 
 With `--all`, also the sides that are not Shipping builds: the Blueprints in the editor (blueprint.json,
@@ -59,6 +60,10 @@ SIDES = [
     Side("UnrealPy Native", "python-native.json",
          "the same Shipping package with the game's modules (and the benchmarks) compiled with Cython, UnrealPy's "
          "**Native Modules** (`bench/run_packaged_python.py --native`)."),
+    Side("UnrealPy Native, typed", "python-typed.json",
+         "the same Shipping package with everything UnrealPy can compile compiled with Cython's annotation typing "
+         "(**Native Annotation Typing**): the game's modules, the benchmarks, UnrealPy's `ue` package and "
+         "`typing_extensions` (`bench/run_packaged_python.py --typed`)."),
     Side("Blueprints", "blueprint-shipping.json",
          "the Blueprints **cooked and packaged in Shipping** (`RunUAT BuildCookRun -clientconfig=Shipping`, the "
          "engine's precompiled `UnrealGame`); a Blueprint actor the game mode spawns (`BenchRunner`, "

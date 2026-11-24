@@ -6,7 +6,9 @@ Runs inside unrealpy-freedoom (nothing in that repository changes):
         -UseFixedTimeStep -FPS=30 -UnrealPyRun=<this file>:main -UnrealPyResult=<result.json>
 
 with BENCH_SPEC naming bench/benches.json and BENCH_PARTS what to run (`micro`, `frames`, and `trace` to
-keep the monsters' positions after every frame). `python bench/run_python.py` does all of it.
+keep the monsters' positions after every frame). `python bench/run_python.py` does all of it. With BENCH_KEEP_GOING
+set, a benchmark that raises records its traceback (`error`) and the next one runs: how a build whose code
+behaves differently (compiled with annotation typing, say) shows every function that fails in one run.
 
 The Python game draws from the `random` module; the Blueprint game from its own small generator
 (Blueprints/doom/rng.py). `install_rng` puts that generator in place of the module's functions, so that both
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import traceback
 import random
 import sys
 import time
@@ -945,6 +948,7 @@ async def run_frames(mode: Any, spec: dict[str, Any], tracing: bool) -> dict[str
 async def main(_args: list[str]) -> dict[str, Any]:
     spec = json.loads(Path(os.environ["BENCH_SPEC"]).read_text(encoding="utf-8"))
     parts = os.environ.get("BENCH_PARTS", "micro,frames").split(",")
+    keep_going = bool(os.environ.get("BENCH_KEEP_GOING"))
     install_rng()
     play([])
     mode: Any = None
@@ -978,10 +982,21 @@ async def main(_args: list[str]) -> dict[str, Any]:
                 await PREPARE[job["prepare"]](mode, spec["seed"])
             function = globals()["bench_" + job["name"]] if here is None else getattr(here, "bench_" + job["name"])
             best, checksum = None, 0.0
-            for _ in range(3):
-                seconds, checksum = function(mode, job["count"])
-                best = seconds if best is None else min(best, seconds)
+            try:
+                for _ in range(3):
+                    seconds, checksum = function(mode, job["count"])
+                    best = seconds if best is None else min(best, seconds)
+            except Exception:
+                if not keep_going:
+                    raise
+                results[job["name"]] = {"error": traceback.format_exc()}
+                continue
             results[job["name"]] = {"seconds": best, "count": job["count"], "checksum": checksum}
     if "frames" in parts:
-        results["_frame"] = await run_frames(mode, spec["frame"], "trace" in parts)
+        try:
+            results["_frame"] = await run_frames(mode, spec["frame"], "trace" in parts)
+        except Exception:
+            if not keep_going:
+                raise
+            results["_frame_error"] = traceback.format_exc()
     return results
