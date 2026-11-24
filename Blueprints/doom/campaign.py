@@ -7,7 +7,7 @@ player state (`mode.primary()`).
 
 from doom import dataset, geometry, lighting, net, rng
 from doom.common import KEYS, SCALE
-from doom.data import AnimatedMaterial, CeilingState, DoomSave, DoorState, IntermissionRow, IntermissionStats, Inventory, MoverState, SavedThing
+from doom.data import AnimatedMaterial, CeilingState, DoomSave, DoorState, HostOptions, IntermissionRow, IntermissionStats, Inventory, MoverState, SavedThing
 from doom.hud import DoomHUD
 from doom.level import LevelRuntime
 from doom.mode import DoomHangarMode
@@ -68,6 +68,99 @@ def leave_menu(mode: LevelRuntime) -> None:
     for enemy in cast(DoomHangarMode, mode).enemies:  # the single-player game's mode is the simulation
         if valid(enemy) and not enemy.dead:
             freeze(enemy, True, enemy.type_id in (3005, 3006))
+
+
+# -- the multiplayer screen: host a network game or join one -------------------------------------------------
+
+MATCHES: list[str] = ["coop", "deathmatch", "altdeath"]
+MATCH_NAMES: dict[str, str] = {"coop": "CO-OP", "deathmatch": "DEATHMATCH", "altdeath": "ALTDEATH"}
+FRAG_LIMITS: list[int] = [0, 5, 10, 20, 50]
+TIME_LIMITS: list[int] = [0, 5, 10, 15, 20, 30]  # minutes
+HOST_ROW = 6  # the screen's rows above it change the host's options
+JOIN_ROW = 7
+ADDRESS_KEYS: dict[str, Key] = {
+    "0": "Zero", "1": "One", "2": "Two", "3": "Three", "4": "Four", "5": "Five", "6": "Six", "7": "Seven",
+    "8": "Eight", "9": "Nine",
+    "a": "A", "b": "B", "c": "C", "d": "D", "e": "E", "f": "F", "g": "G", "h": "H", "i": "I", "j": "J", "k": "K",
+    "l": "L", "m": "M", "n": "N", "o": "O", "p": "P", "q": "Q", "r": "R", "s": "S", "t": "T", "u": "U", "v": "V",
+    "w": "W", "x": "X", "y": "Y", "z": "Z",
+    ".": "Period", "-": "Hyphen",
+}
+EDIT_KEYS: dict[str, Key] = {"BackSpace": "BackSpace"}  # Python's BACKSPACE
+
+
+def cycle(values: list[int], value: int, delta: int) -> int:
+    """The value `delta` steps after `value` in `values`, round the end (Python's takes any tuple: the match
+    names go through `cycle_match`)."""
+    return values[(values.index(value) + delta) % len(values)]
+
+
+def cycle_match(value: str, delta: int) -> str:
+    """`cycle(MATCHES, value, delta)`."""
+    return MATCHES[(MATCHES.index(value) + delta) % len(MATCHES)]
+
+
+def host_choice(mode: DoomHangarMode) -> HostOptions:
+    """The network game the multiplayer screen describes."""
+    return HostOptions(
+        mode.host_match,
+        mode.host_fraglimit,
+        float(mode.host_timelimit),
+        mode.host_monsters,
+        f"E{mode.selected_episode}M{mode.selected_map}",
+    )
+
+
+def change_host(mode: DoomHangarMode, row: int, delta: int) -> None:
+    """Left or right on one of the multiplayer screen's option rows."""
+    if row == 0:
+        mode.host_match = cycle_match(mode.host_match, delta)
+        mode.host_monsters = mode.host_match == "coop"  # how people play each mode, as the options' default
+    elif row == 1:
+        mode.selected_episode = (mode.selected_episode - 1 + delta) % 4 + 1
+    elif row == 2:
+        mode.selected_map = (mode.selected_map - 1 + delta) % 9 + 1
+    elif row == 3:
+        mode.host_monsters = not mode.host_monsters
+    elif row == 4:
+        mode.host_fraglimit = cycle(FRAG_LIMITS, mode.host_fraglimit, delta)
+    else:
+        mode.host_timelimit = cycle(TIME_LIMITS, mode.host_timelimit, delta)
+
+
+def start_server(options: HostOptions) -> None:
+    """Become a listen server for `options`: the game travels to its first map with them in the URL (the
+    project's default game mode is the game's)."""
+    GameplayStatics.OpenLevel(LevelName="/Engine/Maps/Entry", bAbsolute=True, Options=net.travel_options(options))
+
+
+def connect(address: str) -> None:
+    """Join the listen server at `address`, a host name or an IP (UDP port 7777 unless `address:port`)."""
+    GameplayStatics.OpenLevel(LevelName=address, bAbsolute=True, Options="")
+
+
+def leave_game() -> None:
+    """Leave a network game (a host ends it): back to the single-player title screen."""
+    GameplayStatics.OpenLevel(LevelName="/Engine/Maps/Entry", bAbsolute=True, Options="")
+
+
+def address_input(mode: DoomHangarMode, controller: DoomController) -> None:
+    """Typing the host's address on the multiplayer screen: Enter joins, Escape stops typing."""
+    if pressed(controller, "Escape"):
+        mode.typing_address = False
+        return
+    if pressed(controller, "Enter"):
+        mode.typing_address = False
+        if mode.join_address:
+            mode.notice = f"JOINING {mode.join_address.upper()}"
+            mode.notice_timer = 10.0
+            connect(mode.join_address)
+        return
+    if PlayerController.WasInputKeyJustPressed(controller, EDIT_KEYS["BackSpace"]):
+        mode.join_address = mode.join_address[:-1]
+    for character, key in ADDRESS_KEYS.items():
+        if PlayerController.WasInputKeyJustPressed(controller, key):
+            mode.join_address = (mode.join_address + character)[:64]
 
 
 ENDING_DELAY = 12.0  # seconds a co-op game shows the end of an episode before the next one starts
@@ -629,10 +722,28 @@ def menu_rows(mode: LevelRuntime) -> list[str]:
         ]
     if mode.menu in ("save", "load"):
         return [slot_label(i) for i in range(6)]
-    rows: list[str] = ["RESUME"] if mode.networked else ["NEW GAME / SELECT MAP", "LOAD GAME", "SAVE GAME", "RESUME"]
+    if mode.menu == "multiplayer":
+        host = cast(DoomHangarMode, mode)  # only the single-player menu has this screen
+        e, m = host.selected_episode, host.selected_map
+        frags = str(host.host_fraglimit) if host.host_fraglimit else "NONE"
+        return [
+            f"GAME: {MATCH_NAMES[host.host_match]}",
+            f"EPISODE: {e}",
+            f"MAP: {map_heading(f'E{e}M{m}')}",
+            "MONSTERS: " + ("ON" if host.host_monsters else "OFF"),
+            f"FRAG LIMIT: {frags}",
+            "TIME LIMIT: " + (f"{host.host_timelimit} MIN" if host.host_timelimit else "NONE"),
+            "HOST GAME",
+            "JOIN: " + host.join_address.upper() + ("_" if host.typing_address else ""),
+        ]
+    rows: list[str] = (
+        ["RESUME"] if mode.networked else ["NEW GAME / SELECT MAP", "LOAD GAME", "SAVE GAME", "MULTIPLAYER", "RESUME"]
+    )
     if lighting.supported():
         rows.append("LIGHTING: " + ("LIT" if lighting.active() else "CLASSIC"))
         rows.extend(lighting.slider_rows())
+    if mode.networked:
+        return [*rows, "LEAVE GAME", "QUIT"]
     return [*rows, "QUIT"]
 
 
@@ -645,6 +756,9 @@ def menu_input(mode: LevelRuntime, controller: DoomController) -> None:
     if mode.menu == "ending":
         if pressed(controller, "Enter") or pressed(controller, "Escape"):
             enter_menu(mode)
+        return
+    if mode.menu == "multiplayer" and cast(DoomHangarMode, mode).typing_address:
+        address_input(cast(DoomHangarMode, mode), controller)
         return
     rows = menu_rows(mode)
     if pressed(controller, "Up") or pressed(controller, "W"):
@@ -664,6 +778,8 @@ def menu_input(mode: LevelRuntime, controller: DoomController) -> None:
             sim.selected_map = (sim.selected_map - 1 + delta) % 9 + 1
         else:
             sim.selected_skill = (sim.selected_skill - 1 + delta) % 5 + 1
+    if mode.menu == "multiplayer" and delta and mode.menu_row < HOST_ROW:
+        change_host(sim, mode.menu_row, delta)
     row = rows[mode.menu_row]
     if mode.menu == "main" and delta and row.startswith("LIGHTING"):
         lighting.toggle(mode)
@@ -687,6 +803,8 @@ def menu_input(mode: LevelRuntime, controller: DoomController) -> None:
             lighting.toggle(mode)
         elif bool(slider) or row == lighting.RESET_ROW:
             lighting.reset(mode, slider)
+        elif row == "LEAVE GAME":
+            leave_game()
         else:
             KismetSystemLibrary.ExecuteConsoleCommand(Command="quit")
         return
@@ -699,13 +817,23 @@ def menu_input(mode: LevelRuntime, controller: DoomController) -> None:
             leave_menu(mode)
     elif mode.menu == "load":
         load_game(sim, mode.menu_row)
-    elif mode.menu_row == 0:
+    elif mode.menu == "multiplayer":
+        if mode.menu_row == HOST_ROW:
+            start_server(host_choice(sim))
+        elif mode.menu_row == JOIN_ROW:
+            sim.typing_address = True
+            mode.notice = "TYPE THE HOST'S ADDRESS, ENTER TO JOIN"
+            mode.notice_timer = 10.0
+    elif row == "NEW GAME / SELECT MAP":
         enter_menu(mode, "setup")
-    elif mode.menu_row == 1:
+    elif row == "LOAD GAME":
         enter_menu(mode, "load")
-    elif mode.menu_row == 2:
+    elif row == "SAVE GAME":
         enter_menu(mode, "save")
-    elif mode.menu_row == 3:
+    elif row == "MULTIPLAYER":
+        sim.typing_address = False
+        enter_menu(mode, "multiplayer")
+    elif row == "RESUME":
         if mode.started:
             leave_menu(mode)
     elif row.startswith("LIGHTING"):

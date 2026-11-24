@@ -31,6 +31,13 @@ class DoomHangarMode(LevelRuntime):
     selected_episode: int
     selected_map: int
     selected_skill: int
+    # The multiplayer screen's choices (episode and map are the setup screen's).
+    host_match: str
+    host_monsters: bool
+    host_fraglimit: int
+    host_timelimit: int
+    join_address: str
+    typing_address: bool
     advance_timer: float
     ending_timer: float
     enemies: list[DoomDemon]
@@ -62,10 +69,10 @@ class DoomHangarMode(LevelRuntime):
         self.init_counters()
         console.initialize(self)
         self.maps = dataset.manifest().maps
-        options = net.host_options() if self.networked else HostOptions("coop", 0, 0.0, True, "E1M1")
+        options = net.host_options(net.game_options()) if self.networked else HostOptions("coop", 0, 0.0, True, "E1M1")
         start = options.map
         if start not in self.maps:
-            KismetSystemLibrary.PrintString(InString=f"Doom: unknown DOOM_MAP {start}: E1M1", bPrintToScreen=False)
+            KismetSystemLibrary.PrintString(InString=f"Doom: unknown map {start}: E1M1", bPrintToScreen=False)
             start = "E1M1"
         self.match_name = options.match
         self.fraglimit = options.fraglimit
@@ -78,6 +85,12 @@ class DoomHangarMode(LevelRuntime):
         self.selected_episode = 1
         self.selected_map = 1
         self.selected_skill = 3
+        self.host_match = "coop"
+        self.host_monsters = True
+        self.host_fraglimit = 0
+        self.host_timelimit = 0
+        self.join_address = "127.0.0.1"
+        self.typing_address = False
         self.menu = "" if self.networked else "main"
         self.menu_row = 0
         self.started = self.networked

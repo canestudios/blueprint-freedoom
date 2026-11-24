@@ -93,11 +93,11 @@ def job_list(spec: dict, names: list[str]) -> str:
     return ";".join(jobs)
 
 
-def saved_lines(path: Path) -> list[str]:
-    """The report lines in the runner's save slot: each one an FString of the SaveGame (its int32 length with the
+def saved_lines(path: Path, prefix: str = TAG) -> list[str]:
+    """The report lines in a runner's save slot: each one an FString of the SaveGame (its int32 length with the
     terminator, then the characters), found by the tag it starts with."""
     data = path.read_bytes()
-    tag = TAG.encode()
+    tag = prefix.encode()
     lines = []
     at = data.find(tag)
     while at >= 4:

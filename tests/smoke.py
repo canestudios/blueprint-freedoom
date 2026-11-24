@@ -710,7 +710,8 @@ STEPS["menus"] = '''
 # port's own: the setup screen, the slots, the menu graphics, the ammo and secret counts the screens show).
 put(mode, "menu", "main")
 rows = list(libcall("campaign", "menu_rows", mode))
-check("the main menu's rows", rows == ["NEW GAME / SELECT MAP", "LOAD GAME", "SAVE GAME", "RESUME", "QUIT"], rows)
+check("the main menu's rows",
+      rows == ["NEW GAME / SELECT MAP", "LOAD GAME", "SAVE GAME", "MULTIPLAYER", "RESUME", "QUIT"], rows)
 check("a LIGHTING row only where the lit mode is supported",
       any(r.startswith("LIGHTING") for r in rows) == libcall("lighting", "supported"))
 check("the lit mode is refused", not libcall("lighting", "active")
@@ -734,6 +735,45 @@ rows = list(libcall("campaign", "menu_rows", mode))
 check("six save slots", len(rows) == 6 and all(r.startswith(f"{i}: ") for i, r in enumerate(rows)), rows)
 libcall("campaign", "enter_menu", mode, "save")
 check("the save screen starts on slot 1", get(mode, "menu") == "save" and get(mode, "menu_row") == 1)
+# The multiplayer screen: its options, the URL HOST GAME travels with, and the options a host reads back.
+libcall("campaign", "enter_menu", mode, "multiplayer")
+put(mode, "selected_episode", 1)
+put(mode, "selected_map", 1)
+put(mode, "host_match", "coop")
+put(mode, "host_monsters", True)
+put(mode, "host_fraglimit", 0)
+put(mode, "host_timelimit", 0)
+put(mode, "join_address", "127.0.0.1")
+put(mode, "typing_address", False)
+libcall("campaign", "change_host", mode, 0, 1)  # deathmatch: the monsters go with co-op
+libcall("campaign", "change_host", mode, 2, 1)  # E1M2
+libcall("campaign", "change_host", mode, 4, -1)  # the frag limit wraps round to 50
+libcall("campaign", "change_host", mode, 5, 2)  # 10 minutes
+rows = list(libcall("campaign", "menu_rows", mode))
+expected = ["GAME: DEATHMATCH", "EPISODE: 1", "MAP: " + libcall("rules", "map_heading", "E1M2"), "MONSTERS: OFF",
+            "FRAG LIMIT: 50", "TIME LIMIT: 10 MIN", "HOST GAME", "JOIN: 127.0.0.1"]
+check("the multiplayer screen's rows", rows == expected, rows)
+url = libcall("net", "travel_options", libcall("campaign", "host_choice", mode))
+check("HOST GAME's URL", url == "listen?match=deathmatch?fraglimit=50?timelimit=10?monsters=0?map=E1M2", url)
+
+
+def options_of(found):
+    return [get(found, "match"), get(found, "fraglimit"), get(found, "timelimit"), get(found, "monsters"),
+            get(found, "map")]
+
+
+back = options_of(libcall("net", "host_options", "?" + url))
+check("the host reads its URL back", back == ["deathmatch", 50, 10.0, False, "E1M2"], back)
+plain = options_of(libcall("net", "host_options", "?listen"))
+check("a bare listen server is co-op on E1M1 with monsters", plain == ["coop", 0, 0.0, True, "E1M1"], plain)
+odd = options_of(libcall("net", "host_options", "?listen?match=Altdeath?fraglimit=x?map=e2m3"))
+check("options without case, a bad number ignored", odd == ["altdeath", 0, 0.0, False, "E2M3"], odd)
+put(mode, "typing_address", True)
+put(mode, "join_address", "10.0.0")
+rows = list(libcall("campaign", "menu_rows", mode))
+check("the JOIN row shows the address being typed", rows[7] == "JOIN: 10.0.0_", rows[7])
+put(mode, "typing_address", False)
+put(mode, "join_address", "127.0.0.1")
 libcall("campaign", "enter_menu", mode, "main")
 check("the main menu starts on its first row", get(mode, "menu") == "main" and get(mode, "menu_row") == 0)
 libcall("campaign", "leave_menu", mode)

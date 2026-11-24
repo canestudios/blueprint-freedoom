@@ -26,8 +26,6 @@ class DoomGame(GameModeBase):
     hud_class = DoomHUD
 
     def begin_play(self) -> None:
-        # Python's `host` takes its options as arguments: here they are the options of the map URL.
-        net.apply_args(as_(str, self.OptionsString).split("?"))
         # The simulation first: `mode_now` finds it before the game state, which a server also has.
         spawn(DoomHangarMode)
         spawn(DoomGameState)

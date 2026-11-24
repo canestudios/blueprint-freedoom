@@ -146,9 +146,16 @@ slot 5 and F9 loads it.
 ## Network game
 
 Co-op, deathmatch and altdeath as the Python game plays them (its README's "Co-op" and "Deathmatch": the server
-simulates, the clients build the level from their own copy of the map and show what replicates). The Python
-game starts with `doom.game:host` and `doom.game:join`; a Blueprint game has no such entry point, so the engine's
-own URLs do the same:
+simulates, the clients build the level from their own copy of the map and show what replicates).
+
+Both games host and join from the main menu's **MULTIPLAYER** screen: the game (co-op, deathmatch, altdeath), the
+episode and map, monsters and the frag and time limits, then **HOST GAME**, a listen server on that map; or the
+host's address typed on the **JOIN** row. **LEAVE GAME** in a network game's menu goes back to the single-player
+title. The host travels with its options in the map's URL (`campaign.start_server`, `net.travel_options`), where
+the game mode reads them (`net.host_options`), so it works in every build, Shipping included.
+`tests/net_shipping.py` checks it with two processes of the Shipping package.
+
+In the editor or a Development package, the engine's own URLs on the command line do the same:
 
 ```powershell
 $ue = "C:\Program Files\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe"
@@ -159,10 +166,8 @@ $ue = "C:\Program Files\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe
 ```
 
 A Development package takes the same arguments (`BlueprintDoom.exe /Engine/Maps/Entry?listen...`), and `open
-<address>` in the engine console joins from a running game. A Shipping package does neither: the engine ignores a
-map or an address on a client build's command line and has no console there, so it would need a menu that hosts
-and joins (the Python game has none either: its `host` and `join` are `-UnrealPyRun` targets, which Shipping
-leaves out). In the editor, Play-In-Editor with "Play As Listen
+<address>` in the engine console joins from a running game. A Shipping package does neither (the engine ignores a
+map or an address on a client build's command line and has no console there): its players use the menu. In the editor, Play-In-Editor with "Play As Listen
 Server" and two or more players runs a host and clients in one process. Such an in-process server takes no URL
 options (the play settings' "Server Game Options" are for a server in a process of its own), so the host
 travels to the map with them: `servertravel /Engine/Maps/Entry?match=altdeath` in its console, which is what
@@ -178,6 +183,7 @@ travels to the map with them: `servertravel /Engine/Maps/Entry?match=altdeath` i
 
 ```powershell
 python tests/net.py                  # co-op and deathmatch, each a listen server and a client in Play-In-Editor
+python tests/net_shipping.py         # the menu's host and join, in two processes of the Shipping package
 ```
 
 ## Lit mode

@@ -2,6 +2,8 @@
 the menus and the console are drawn by campaign.draw_menu and console.draw."""
 
 from doom import campaign, console, net
+from doom.benchrun import option
+from doom.netcheck import NetCheckRunner
 from doom.animation import WEAPON_FLASH
 from doom.common import TIC, WHITE, mode_now, player_now, weapon_frame, xy
 from doom.data import FlashList
@@ -70,6 +72,12 @@ class DoomHUD(HUD):
             w, h = info.width, info.height
             right -= float(w) * scale
             self.image(mode, key, right, y, w * scale, h * scale)
+
+    def begin_play(self) -> None:
+        # tests/net_shipping.py checks hosting and joining in a packaged game: the HUD is on every machine, the
+        # game mode only on the server (Python's HUD has no begin_play).
+        if option(KismetSystemLibrary.GetCommandLine(), "NetCheck") != "":
+            spawn(NetCheckRunner)
 
     def receive_draw_hud(self, size_x: int, size_y: int) -> None:
         mode = mode_now()

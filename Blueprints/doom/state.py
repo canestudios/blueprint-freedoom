@@ -539,6 +539,9 @@ class DoomGameState(LevelRuntime):
     def tick(self, delta_seconds: float) -> None:
         if Actor.HasAuthority(self):
             return  # the server's game mode drives everything; this is only its replicated mirror
+        # The player and marine lists are cached for a frame (Python's expire with the engine's frame count);
+        # the server's game mode clears them, and a client has none.
+        net.invalidate()
         if self.marker and (self.built_serial != self.level_serial or self.built_marker != self.marker):
             self.rebuild()
         if not self.ready:
