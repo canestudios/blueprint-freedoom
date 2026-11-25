@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pybp.api import Api  # noqa: E402
-from pybp.compile import CONSTRUCTION_SCRIPT, Fn  # noqa: E402
+from pybp.compile import ALL_MUTATORS, CONSTRUCTION_SCRIPT, Fn, flat_targets  # noqa: E402
 from pybp.model import EVENTS, Func, NotConst, Program, SourceError  # noqa: E402
 from pybp.types import ROOT, T  # noqa: E402
 from ue_mcp import Client, McpError  # noqa: E402
@@ -146,12 +146,9 @@ def called_methods(prog: Program) -> set[str]:
     return found
 
 
-MUTATORS = {"append", "extend", "insert", "remove", "pop", "clear", "add", "discard", "update", "setdefault"}
-
-
 def const_methods(prog: Program) -> set[int]:
     """The methods a Blueprint can mark Const: they change nothing of `self` (no member assigned, no container of
-    it changed, `self` handed to no call) and call only such methods of their own class. Not overrides or
+    it changed or handed to a function, `self` handed to no call) and call only such methods of their own class. Not overrides or
     overridden methods (a Const function must match the function it overrides), not engine events or remote
     calls."""
     methods = {id(m): (c, m) for mod in prog.modules.values() for c in mod.classes.values() for m in c.methods.values()}
@@ -173,6 +170,7 @@ def const_methods(prog: Program) -> set[int]:
         for node in ast.walk(m.node):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
                 node, (ast.AugAssign, ast.AnnAssign)) else node.targets if isinstance(node, ast.Delete) else []
+            targets = [part for t in targets for part in flat_targets(t)]  # `self.a, self.b = ...` too
             if any(isinstance(root(t), ast.Name) and root(t).id == "self" and t is not root(t) for t in targets):
                 clean = False
             if isinstance(node, ast.Call):
@@ -180,10 +178,17 @@ def const_methods(prog: Program) -> set[int]:
                 if isinstance(func, ast.Attribute) and isinstance(root(func.value), ast.Name) and root(func.value).id == "self":
                     if func.value is root(func.value):
                         calls.add(func.attr)  # self.method(...)
-                    elif func.attr in MUTATORS:
+                    elif func.attr in ALL_MUTATORS:
                         clean = False  # self.items.append(...)
-                if any(isinstance(a, ast.Name) and a.id == "self" for a in [*node.args, *(k.value for k in node.keywords)]):
-                    clean = False
+                for arg in [*node.args, *(k.value for k in node.keywords)]:
+                    if isinstance(arg, ast.Name) and arg.id == "self":
+                        clean = False
+                    # A container member handed to a function goes by reference, which may change it.
+                    member = prog.field_of(cls.name, arg.attr) if (
+                        isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name) and arg.value.id == "self"
+                    ) else None
+                    if member is not None and member[1].type.k in ("array", "map", "set"):
+                        clean = False
         if clean:
             candidates[key] = calls
     const: set[int] = set(candidates)
@@ -199,6 +204,36 @@ def const_methods(prog: Program) -> set[int]:
                     changed = True
                     break
     return const
+
+
+def called_from_outside(prog: Program) -> set[int]:
+    """The `_name` functions that something outside their own Blueprint calls: a class's method called on another
+    object, from another class or a child class (`super()` too); a library function called from a class or
+    another module. A Private function may be called from its own Blueprint only."""
+    outside: set[int] = set()
+    for mod in prog.modules.values():
+        owners = [(None, f) for f in mod.funcs.values()]
+        owners += [(c, m) for c in mod.classes.values() for m in c.methods.values()]
+        for owner, fn in owners:
+            for node in ast.walk(fn.node):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                if isinstance(func, ast.Name) and func.id.startswith("_"):
+                    for other in prog.modules.values():
+                        if func.id in other.funcs and (other is not mod or owner is not None):
+                            outside.add(id(other.funcs[func.id]))
+                elif isinstance(func, ast.Attribute) and func.attr.startswith("_"):
+                    own_call = isinstance(func.value, ast.Name) and func.value.id == "self" and owner is not None
+                    if own_call and func.attr in owner.methods:
+                        continue
+                    for other in prog.modules.values():
+                        if func.attr in other.funcs and not (other is mod and owner is None):
+                            outside.add(id(other.funcs[func.attr]))
+                        for c in other.classes.values():
+                            if func.attr in c.methods:
+                                outside.add(id(c.methods[func.attr]))
+    return outside
 
 
 def default_text(prog: Program, module, node) -> str | None:
@@ -224,14 +259,16 @@ def translate(prog: Program, api: Api) -> dict:
     reg = prog.reg
     plan: dict = {"blueprints": [], "structs": [], "signatures": [], "bodies": [], "class_paths": {}}
     const = const_methods(prog)
+    outside = called_from_outside(prog)
 
     def function_flags(fn: Func) -> dict:
-        """A function's details: its module as category, its docstring as tooltip, Private for a `_name`, Const
-        for a method that changes nothing of its object."""
+        """A function's details: its module as category, its docstring as tooltip, Private for a `_name` that only
+        its own Blueprint calls, Const for a method that changes nothing of its object."""
         flags: dict = {"category": fn.module.name, "tooltip": ast.get_docstring(fn.node) or ""}
-        if fn.name.startswith("_"):
+        same = [fn, fn.cls.methods.get(fn.name) if fn.cls else fn.module.funcs.get(fn.name)]
+        if fn.name.startswith("_") and not any(id(f) in outside for f in same if f):
             flags["access"] = "Private"
-        if id(fn) in const or any(id(m) in const for m in ([fn.cls.methods.get(fn.name)] if fn.cls else []) if m):
+        if any(id(f) in const for f in same if f):
             flags["bIsConst"] = True
         return flags
 

@@ -59,8 +59,10 @@ function override; `super().method()` calls the parent's.
 (of the sources or of the engine: `Vector`, `Actor`, `MaterialInstanceDynamic`...), engine enums (`EMovementMode`).
 A function returns one value or a `tuple[...]` (several output pins); there are no tuple values otherwise.
 
-A container cannot hold a container: wrap the inner one in a struct (`IntList` in `data.py`), or in an object
-class where a table holds it (`FrameList`): a map gives a struct value out as a copy, an object as a reference.
+A container cannot hold a container: wrap the inner one in an object class where a table of constants holds
+it (`FrameList` in `data.py`: a map gives a struct value out as a copy, an object as a reference), or in a struct
+where the game fills the map as it runs (`IntList`: a key not there yet reads as an empty list, as Python's
+`get(key, [])` gives, where an object would be `None`).
 Parameters of container type are passed by reference.
 
 **Structs are values.** `x = self.things[i]` copies. What the Python game changes in place through a dict
@@ -98,12 +100,12 @@ Helpers of the dialect:
 | `Owner.Function(target, arg, Pin=value)` | an engine function by its authored name (`Actor.K2_GetActorLocation(a)`); positional arguments follow the pin order, keywords are pin names |
 | `Owner.Function(...).Pin` | one output of a node that has several (`GameplayStatics.BreakHitResult(hit).HitActor`) |
 | `obj.Property` | an engine property (`movement.MaxWalkSpeed = 500.0`); its type is unknown to the translator |
-| `cast(Type, x)` | a pure cast: the object, or `None` when it is not one; `x = cast(T, y)` followed by `if x is None: return ...` is the Cast node, its Cast Failed pin taking the return |
+| `cast(Type, x)` | a pure cast: the object, or `None` when it is not one. `x = cast(T, y)` followed by `if x is None: return ...`, `if x is not None [and ...]: ... [else: ...]` or `if x is None: ... else: ...` is the Cast node, its Cast Failed pin taking what runs when `y` is not a `T` (an actor destroyed and not yet collected still casts, as it is not `None` in Python; `valid(x)` checks that) |
 | `isinstance(x, Type)` | whether the cast succeeds |
 | `as_(Type, x)` | tells the translator the type of `x`; makes no node |
 | `valid(x)`, `x is None` | `IsValid` |
 | `spawn(Class, location, rotation)` | spawns an actor (always, even where it overlaps) |
-| `X()` for an object class of the sources | constructs the object |
+| `X()`, `X(a, b, field=c)` for an object class of the sources | constructs the object and sets the fields given, in order or by name (`outer=` names its outer) |
 | `X(a, b, field=c)` or a tuple where a struct is expected | makes the struct |
 | `make(EngineStruct, Member=value)` | makes an engine struct |
 | `EEnum.Value` | an enum value (`EDrawDebugTrace.None_` for `None`) |
@@ -117,7 +119,9 @@ Engine functions are looked up in the editor the first time (the DSL's `Schema`)
 
 ## How a function is translated
 
-- Every Python local is a Blueprint local variable; a parameter that the body assigns gets a local copy.
+- A Python local is a Blueprint local variable, except where it only names a value read in place (a map data
+  element, a cast's result, the variable of a loop that only reads it: those are wires); a parameter that the
+  body assigns gets a local copy.
 - A local named like a member of its class (or of the engine's actor classes) gets the suffix `_l`.
 - Expressions are trees of pure nodes. A call with an exec pin (every function of the sources, and impure
   engine functions) is lifted out, in evaluation order, into a statement before the one that uses its result.
@@ -128,20 +132,31 @@ Engine functions are looked up in the editor the first time (the DSL's `Schema`)
 - `if x == a: ... elif x == b: ...` on one Name, or on one int whose cases are consecutive numbers, is a Switch
   (at least two cases, each value once, a subject that calls nothing).
 - An element of an array is read with Get (a ref): `items[i]`, and the variable of a loop that only reads it
-  (the loop is then a For Loop over the indices); the loops the translator makes for generators and
-  comprehensions too. A loop whose variable is rebound, keeps its value after the loop, or changes a member of
-  a struct element copies the element into a local (For Each), as does a loop over objects or classes (Get (a
-  ref) gets those with a call that copies at every read).
-- `x = data.items[i]`, where `items` belongs to the map's data (`MapData`, which nothing changes at run time),
-  `x` is assigned once and only read afterwards in the same block, and nothing its index reads changes before
-  `x` is last read: `x` is a wire from the Get (a ref), not a local holding a copy.
+  (the loop is then a For Each Loop whose element pin is left unwired, its index feeding a Get (a ref)); the
+  loops the translator makes for generators and comprehensions too. A loop whose variable is rebound, keeps its
+  value after the loop (also into a loop around it that binds the same name), or changes a member of a struct
+  element copies the element into a local (For Each), as does a loop over objects or classes (Get (a ref) gets
+  those with a call that copies at every read).
+- A loop over a list held by an object that a lookup or a call gives (`TABLE[key].frames`) keeps the object in
+  a local first: the lookup is a pure node, which would run again at every turn and every read.
+- `x = data.items[i]`, where `items` belongs to the map's data (`MapData`), `x` is a struct only read by the
+  statements after this one in its block, and every other binding of `x` comes before its own reads: `x` is a
+  wire from the Get (a ref), not a local holding a copy. The index may read names, members, literals,
+  arithmetic and other map data elements. Following the statements in the order they run (a loop body twice),
+  nothing that the index or the array's path reads may change before a read of `x`: no assignment to those
+  variables or members (nor to what another element read in place that the index uses depends on), no
+  container method on them, and no call to a function that may assign a member of that name, by name over the
+  whole program (a call to the engine counts as running any engine event).
 - A loop over a dict or a set is For Each Loop (Map) or (Set) in a function without outputs, when the loop has
-  no `break` or `return` and its variables are only read and are not structs, strings or containers (the node
-  gives them through a call at every read). Its body ends with `(return)`: in a graph without a result node
-  that only ends the chain, where the Graph DSL would otherwise wire the body's end on to the statements after
-  the loop. Any other dict loop reads the map's Keys and Values arrays, taken once, by index.
+  no `break` or `return`, does not change the container, and its variables are only read and are not structs,
+  strings or containers. The node gives the key and the value through a call at every read: when the body calls
+  a function of the sources or an engine function with an exec pin, they are stored in locals at the start of
+  each turn. Its body ends with `(return)`: in a graph without a result node that only ends the chain, where
+  the Graph DSL would otherwise wire the body's end on to the statements after the loop. Any other dict loop
+  reads the map's Keys and Values arrays, taken once, by index.
 - The members of an engine struct (`Vector`, `Rotator`, `Vector2D`, `LinearColor`, `HitResult`) are read from
-  one Break node per block, as the members of a source struct are.
+  one Break node per block, as the members of a source struct are; so are the outputs of a pure engine function
+  with several outputs whose arguments are names or literals (`BreakHitResult(hit).Location`).
 - A function that reads or writes a module table casts the game instance (`DoomGlobals`) once, into the local
   `doom_globals`, at its start.
 - A `while` whose condition runs calls keeps the condition in a flag computed before the loop and at the end
@@ -151,15 +166,20 @@ Engine functions are looked up in the editor the first time (the DSL's `Schema`)
   each loop. The Graph DSL gives such a function no result node, so its `(return)` only ends the statement
   chain, which inside a loop body goes on with the next turn.
 - A local's first assignment, outside a loop, makes no node when it sets zero, `""`, `None` or an empty
-  container: the virtual machine starts every local empty at each call.
-- Arithmetic on int literals is folded into one literal; `not` of a comparison is the opposite comparison;
-  `%` on reals (Python's sign rule reads each operand twice) computes an operand once when it is more than a
-  variable or a literal.
-- The comment lines above a statement are a comment box around its nodes; a function's docstring is its
-  tooltip, the comment of a variable's declaration (at the end of its line, or the lines above) the variable's.
-  Functions and variables take their module as Category; a method named `_name` is Private, and a method that
-  assigns no member of `self`, changes no container of `self`, passes `self` to no call and calls only such
-  methods of `self` is Const (not an override, nor a method a child overrides).
+  container: the virtual machine starts every local empty at each call. For the same reason a temporary
+  container the translator fills (a list or map literal, a comprehension, a slice, `set(...)`), or a `sum` or
+  `any` it counts, is not emptied first outside a loop.
+- Arithmetic on int literals is folded into one literal; `not` of `==` or `!=` is the other one (other
+  comparisons keep their `not`: a NaN compares false both ways). An operand that a statement reads twice is
+  computed once when it is more than a variable or a literal: in `%` on reals (Python's sign rule), the middle
+  of a chained comparison, the subject of `x in (a, b)` and of `x in range(a, b)`.
+- The comment lines above a statement start a comment box, which runs to the next comment of its block or the
+  block's end; a function's docstring is its tooltip, the comment of a variable's declaration (at the end of its
+  line, or the lines above) the variable's. Functions and variables take their module as Category. A function
+  named `_name` is Private when only its own Blueprint calls it (a Private function cannot be called from
+  another Blueprint, a child class included). A method that assigns no member of `self`, changes no container
+  of `self` nor hands one to a call, passes `self` to no call and calls only such methods of `self` is Const (not
+  an override, nor a method a child overrides).
 - Every class variable is instance editable, so that editor Python (the tests) can set it as Python sets an
   attribute.
 - An iterable that is not a plain variable is copied into a local first (a pure node feeding a loop would be

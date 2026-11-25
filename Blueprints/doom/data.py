@@ -1,8 +1,9 @@
 """The records the game passes around: what the Python game keeps in tuples and dicts.
 
-A Blueprint container cannot hold another container, so a list kept inside a map is wrapped in a struct
-(`IntList`...), or in an object when a table holds it: a map gives a struct value out as a copy, an object as a
-reference (`FrameList`, `ActionList`).
+A Blueprint container cannot hold another container, so a list kept inside a map is wrapped: in an object when
+a table of constants holds it (`FrameList`, `ActionList`, `FlashList`), as a map gives a struct value out as a copy
+and an object as a reference; in a struct when the game fills the map as it runs (`IntList`, `ButtonList`), where a
+key not there yet reads as an empty list, as Python's `get(key, [])` and `setdefault` give.
 """
 
 
@@ -31,7 +32,7 @@ class Flash(Struct):
     tics: int
 
 
-class FlashList(Struct):
+class FlashList(Object):
     items: list[Flash]
 
 

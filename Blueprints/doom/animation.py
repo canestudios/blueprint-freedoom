@@ -14,9 +14,7 @@ def steps(letters: str, tics: list[int]) -> FrameList:
     frames: list[Frame] = []
     for index in range(len(letters)):
         frames.append(Frame(letters[index], tics[0] if len(tics) == 1 else tics[index]))
-    made = FrameList()
-    made.frames = frames
-    return made
+    return FrameList(frames)
 
 
 def lumps(sprite: str, letters: str, tics: list[int], rotation: str = "0") -> FrameList:
@@ -25,9 +23,7 @@ def lumps(sprite: str, letters: str, tics: list[int], rotation: str = "0") -> Fr
     source = steps(letters, tics)
     for frame in source.frames:
         frames.append(Frame(sprite + frame.key + rotation, frame.tics))
-    made = FrameList()
-    made.frames = frames
-    return made
+    return FrameList(frames)
 
 
 def action(letters: str, tics: list[int], strikes: list[int]) -> ActionList:
@@ -36,9 +32,7 @@ def action(letters: str, tics: list[int], strikes: list[int]) -> ActionList:
     source = steps(letters, tics)
     for index, frame in enumerate(source.frames):
         frames.append(ActionFrame(frame.key, frame.tics, index in strikes))
-    made = ActionList()
-    made.frames = frames
-    return made
+    return ActionList(frames)
 
 
 # Monsters, by sprite prefix. An attack strikes (shoots, bites or charges) as its marked frame begins.

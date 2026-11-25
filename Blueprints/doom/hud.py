@@ -6,7 +6,6 @@ from doom.benchrun import option
 from doom.netcheck import NetCheckRunner
 from doom.animation import WEAPON_FLASH
 from doom.common import TIC, WHITE, mode_now, player_now, weapon_frame, xy
-from doom.data import FlashList
 from doom.mode import DoomHangarMode
 from doom.monsters import DoomDemon
 from doom.rules import EPISODE_GRAPHICS, map_title
@@ -208,22 +207,24 @@ class DoomHUD(HUD):
                     bottom,
                     alpha,
                 )
-            for entry in WEAPON_FLASH.get(ps.weapon, FlashList()).items:
-                flash, start, tics = entry
-                if start * TIC <= elapsed < (start + tics) * TIC:
-                    if ps.weapon == "plasma" and ps.flash_variant:
-                        flash = "PLSFB0"
-                    w, h, ox, oy = mode.data.sprites[flash]
-                    self.image(
-                        mode,
-                        flash,
-                        left - ox * scale,
-                        bottom - (168 + oy) * scale,
-                        w * scale,
-                        h * scale,
-                        bottom,
-                        alpha,
-                    )
+            flashes = WEAPON_FLASH.get(ps.weapon)  # None for a weapon without a flash
+            if flashes is not None:
+                for entry in flashes.items:
+                    flash, start, tics = entry
+                    if start * TIC <= elapsed < (start + tics) * TIC:
+                        if ps.weapon == "plasma" and ps.flash_variant:
+                            flash = "PLSFB0"
+                        w, h, ox, oy = mode.data.sprites[flash]
+                        self.image(
+                            mode,
+                            flash,
+                            left - ox * scale,
+                            bottom - (168 + oy) * scale,
+                            w * scale,
+                            h * scale,
+                            bottom,
+                            alpha,
+                        )
         if mode.show_map:
             self.draw_automap(mode, size_x, bottom)
         if ps.pain > 0:

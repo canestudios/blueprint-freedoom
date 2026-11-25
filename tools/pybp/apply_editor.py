@@ -234,7 +234,10 @@ async def apply_defaults():
             try:
                 wanted = class_of(value["class"]) if "class" in value else (
                     {k: v for k, v in value["pairs"]} if "pairs" in value else value["value"])
-                if cdo.get_editor_property(key) != wanted:
+                current = cdo.get_editor_property(key)
+                # A map or set is compared in order too: its order is the order a loop over it takes.
+                ordered = isinstance(current, (unreal.Map, unreal.Set))
+                if current != wanted or (ordered and [str(k) for k in current] != [str(k) for k in wanted]):
                     cdo.set_editor_property(key, wanted)
                     report["done"].append("default " + item["path"] + "." + key)
             except Exception as exc:
