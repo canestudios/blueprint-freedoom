@@ -1,7 +1,8 @@
 """The records the game passes around: what the Python game keeps in tuples and dicts.
 
 A Blueprint container cannot hold another container, so a list kept inside a map is wrapped in a struct
-(`FrameList`, `IntList`...).
+(`IntList`...), or in an object when a table holds it: a map gives a struct value out as a copy, an object as a
+reference (`FrameList`, `ActionList`).
 """
 
 
@@ -10,7 +11,7 @@ class Frame(Struct):
     tics: int  # how long it shows, in game tics; -1 holds forever
 
 
-class FrameList(Struct):
+class FrameList(Object):
     frames: list[Frame]
 
 
@@ -20,7 +21,7 @@ class ActionFrame(Struct):
     strikes: bool  # the monster shoots, bites or charges as this frame begins
 
 
-class ActionList(Struct):
+class ActionList(Object):
     frames: list[ActionFrame]
 
 
@@ -85,12 +86,13 @@ class Line(Struct):
 
 
 class Node(Struct):
-    """A BSP node: its partition line and its two children (bit 15 marks a leaf)."""
+    """A BSP node: its partition line and its two children (bit 15 marks a leaf). The line is kept as reals: it
+    is only ever used in real arithmetic, which would convert an integer at every read (whole numbers, exact)."""
 
-    x: int
-    y: int
-    dx: int
-    dy: int
+    x: float
+    y: float
+    dx: float
+    dy: float
     right: int
     left: int
 

@@ -65,6 +65,12 @@ COSTLY = re.compile(
 )
 
 
+def by_ref(t: T) -> bool:
+    """Whether Get (a ref) returns an element of this type by reference: not an object or a class, which it gets
+    with a call that copies, at every read (K2Node_GetArrayItem)."""
+    return t.k not in ("object", "class", "any")
+
+
 def costly(code: str) -> bool:
     """Whether an operand of `and`/`or` calls string, container search or engine functions. Blueprint's AND and
     OR nodes evaluate every operand; such an operand goes behind a Branch instead, which skips it as Python's
@@ -81,6 +87,64 @@ def number(value: float) -> str:
         return "3.4e38" if value > 0 else "-3.4e38"
     text = repr(float(value))
     return text if any(c in text for c in ".e") else text + ".0"
+
+
+def form_items(code: str) -> list[str] | None:
+    """The top-level items of one parenthesized DSL form, `(head a b)` -> ["head", "a", "b"]; None when `code`
+    is not exactly one form."""
+    if not (code.startswith("(") and code.endswith(")")):
+        return None
+    items: list[str] = []
+    depth, start, quoted = 0, -1, ""
+    i = 0
+    while i < len(code):
+        char = code[i]
+        if quoted:
+            if char == "\\":
+                i += 1
+            elif char == quoted:
+                quoted = ""
+        elif char in "\"`":
+            quoted = char
+            if depth == 1 and start < 0:
+                start = i
+        elif char == "(":
+            depth += 1
+            if depth == 2 and start < 0:
+                start = i
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                if start >= 0:
+                    items.append(code[start:i])
+                return items if i == len(code) - 1 else None
+        elif char.isspace():
+            if depth == 1 and start >= 0:
+                items.append(code[start:i])
+                start = -1
+        elif depth == 1 and start < 0:
+            start = i
+        i += 1
+    return None
+
+
+NEGATED = {"==": "!=", "!=": "==", f"`{SL}.EqualEqual_StrStr`": f"`{SL}.NotEqual_StrStr`",
+           f"`{SL}.NotEqual_StrStr`": f"`{SL}.EqualEqual_StrStr`"}
+
+
+def negate(code: str) -> str:
+    """`not` of a condition without stacking nodes: (not (not x)) is x, (not (== a b)) is (!= a b)."""
+    items = form_items(code)
+    if items and items[0] == "not" and len(items) == 2:
+        return items[1]
+    if items and items[0] in NEGATED and len(items) == 3:
+        return f"({NEGATED[items[0]]} {items[1]} {items[2]})"
+    return f"(not {code})"
+
+
+def plain(code: str) -> bool:
+    """A literal, a local, a parameter or a bound output: reading it twice costs nothing."""
+    return is_literal(code) or re.fullmatch(r"\(`local\.\w+`\)|_?\w+", code) is not None
 
 
 def is_literal(code: str) -> bool:
@@ -207,6 +271,15 @@ class Fn:
         self.breaks: dict[tuple[str, str], list[str]] = {}
         self.empties: dict[T, str] = {}
         self.uses_globals = False
+        self.loop_depth = 0
+        self.rest: list[ast.stmt] = []  # the statements after the one being compiled, in its block
+        self.source_ids = {id(n) for n in ast.walk(fn.node)}  # the source's own nodes (not the translator's)
+        self.aliases: dict[str, int] = {}  # locals that read a MapData element in place: their statement
+        # The first occurrence of each name in the body, in source order.
+        self.first_seen: dict[str, int] = {}
+        for node in sorted((n for n in ast.walk(fn.node) if isinstance(n, ast.Name)),
+                           key=lambda n: (n.lineno, n.col_offset)):
+            self.first_seen.setdefault(node.id, id(node))
 
     # -- helpers ---------------------------------------------------------------------------------------------
 
@@ -364,17 +437,74 @@ class Fn:
     # -- statements --------------------------------------------------------------------------------------------
 
     def block(self, stmts: list[ast.stmt]) -> list[str]:
+        # A struct broken once serves the block's later statements too (one Break node in the graph; a pure
+        # node still runs for each statement that reads it, so it reads the struct's current value). What a
+        # nested block breaks stays in it: its binds are not visible after it.
+        saved, saved_rest = dict(self.breaks), self.rest
         out: list[str] = []
-        for s in stmts:
-            out += self.stmt(s)
+        try:
+            i = 0
+            while i < len(stmts):
+                self.rest = stmts[i + 1:]
+                guarded = self.cast_guard(stmts[i], stmts[i + 1] if i + 1 < len(stmts) else None)
+                if guarded is not None:
+                    out += guarded
+                    i += 2
+                    continue
+                out += self.stmt(stmts[i])
+                i += 1
+        finally:
+            self.breaks, self.rest = saved, saved_rest
         return out
+
+    def cast_guard(self, a: ast.stmt, b: ast.stmt | None) -> list[str] | None:
+        """`x = cast(T, y)` then `if x is None: return ...`: Blueprint's Cast node, its Cast Failed pin taking the
+        return and the statements after it running on success. Only when x is assigned once and read only by
+        the statements after the check."""
+        if not (isinstance(a, ast.Assign) and len(a.targets) == 1 and isinstance(a.targets[0], ast.Name)
+                and isinstance(a.value, ast.Call) and isinstance(a.value.func, ast.Name) and a.value.func.id == "cast"
+                and len(a.value.args) == 2):
+            return None
+        name = a.targets[0].id
+        if not (isinstance(b, ast.If) and not b.orelse and len(b.body) == 1 and isinstance(b.body[0], ast.Return)
+                and ast.unparse(b.test) in (f"{name} is None", f"not valid({name})")):
+            return None
+        if name in self.params or self.store_count(name) != 1 or not self.used_only_in(name, self.rest[1:], {id(a.targets[0])}
+                                                                                    | {id(n) for n in ast.walk(b.test)}):
+            return None
+        saved, self.pre = self.pre, []
+        try:
+            kind = self.p.reg.parse(a.value.args[0])
+            code, _ = self.expr(a.value.args[1])
+            failed = self.stmt(b.body[0])
+            typed = self.uid("cast")
+            self.wires[name] = (typed, kind)
+            lines = [f"(bind {typed} (cast `{self.path(kind)}` {code})", "  (:`then` _)", "  (:`CastFailed`",
+                     *self.indent(self.indent(failed))]
+            lines[-1] += "))"
+            return [code for code, _ in self.pre] + ["\n".join(lines)]
+        finally:
+            self.pre = saved
+
+    def store_count(self, name: str) -> int:
+        """How many times the function binds a name (assignments, loop and comprehension targets)."""
+        return sum(1 for n in ast.walk(self.fn.node) if isinstance(n, ast.Name) and n.id == name
+                   and isinstance(n.ctx, ast.Store))
+
+    def used_only_in(self, name: str, stmts: list[ast.stmt], exclude: set[int]) -> bool:
+        """Whether every mention of a name, but the excluded nodes, is in these statements."""
+        inside = {id(n) for s in stmts for n in ast.walk(s)} | exclude
+        return all(id(n) in inside for n in ast.walk(self.fn.node) if isinstance(n, ast.Name) and n.id == name)
 
     def stmt(self, s: ast.stmt) -> list[str]:
         saved, self.pre = self.pre, []
-        self.breaks = {}
         try:
             tail = self.statement(s)
-            return [code for code, _ in self.pre] + tail
+            lines = [code for code, _ in self.pre] + tail
+            if lines and id(s) in self.source_ids:
+                # The comment above the statement in the source: a comment box in the graph.
+                lines = [f"; {text}" for text in self.mod.comment_above(s.lineno)] + lines
+            return lines
         except SyntaxError as exc:
             raise self.fail(str(exc), s) from None
         finally:
@@ -474,18 +604,84 @@ class Fn:
         return [f"(return {' '.join(codes)})"]
 
     def if_(self, s: ast.If) -> list[str]:
+        if isinstance(s.test, ast.BoolOp) and isinstance(s.test.op, ast.And) and not s.orelse:
+            # `if a and b:` with no else: a Branch inside a Branch, Blueprint's short-circuit AND.
+            first, *rest = s.test.values
+            inner_test = rest[0] if len(rest) == 1 else ast.copy_location(ast.BoolOp(ast.And(), rest), s.test)
+            inner = ast.copy_location(ast.If(inner_test, s.body, []), s)
+            return self.if_(ast.copy_location(ast.If(first, [inner], []), s))
+        switch = self.switch(s)
+        if switch is not None:
+            return switch
         test = self.cond(s.test)
         body = self.block(s.body)
         orelse = self.orelse(s.orelse)
         if not body:
             if not orelse:
                 return []
-            test, body, orelse = f"(not {test})", self.block(s.orelse), []
+            test, body, orelse = negate(test), self.block(s.orelse), []
         lines = [f"(if {test}", *self.indent(body)]
         if orelse:
             lines += self.indent(orelse)
         lines[-1] += ")"
         return ["\n".join(lines)]
+
+    def switch(self, s: ast.If) -> list[str] | None:
+        """`if x == a: ... elif x == b: ... else: ...` on one Name, or on one int with consecutive cases: a Switch
+        on Name or Switch on Int. A String switch is not used (it ignores case), nor an int one with gaps (a value
+        between two cases takes an empty pin, not the default)."""
+        cases: list[tuple[object, list[ast.stmt]]] = []
+        node: ast.If = s
+        subject: ast.expr | None = None
+        default: list[ast.stmt] = []
+        while True:
+            test = node.test
+            matches = (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+                       and isinstance(test.comparators[0], ast.Constant)
+                       and not any(isinstance(n, ast.Call) for n in ast.walk(test.left))
+                       and (subject is None or ast.dump(test.left) == ast.dump(subject)))
+            if not matches:
+                if subject is None:
+                    return None
+                default = [node]
+                break
+            assert isinstance(test, ast.Compare)
+            subject = test.left
+            cases.append((test.comparators[0].value, node.body))
+            if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+                node = node.orelse[0]
+                continue
+            default = node.orelse
+            break
+        values = [value for value, _ in cases]
+        if len(cases) < 2 or len(set(values)) != len(values) or subject is None:
+            return None
+        (code, t), pre, _ = self.capture(lambda: self.expr(subject))
+        if any(impure for _, impure in pre):
+            return None
+        if t.k == "name" and all(isinstance(v, str) and v for v in values):
+            head, keys = "name", [str(v) for v in values]
+        elif (t.k == "int" and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+              and max(values) - min(values) + 1 == len(values)):  # type: ignore[operator]
+            head, keys = "int", [str(v) for v in values]
+        else:
+            return None
+        code, t = self.expr(subject)  # for real now: its binds serve the arms too
+        arms = []
+        for key, (_, body) in zip(keys, cases, strict=True):
+            arms.append(self.arm(key, self.block(body)))
+        arms.append(self.arm("Default", self.block(default)))
+        lines = [f"(switch {head} {code}", *self.indent(arms)]
+        lines[-1] += ")"
+        return ["\n".join(lines)]
+
+    def arm(self, pin: str, stmts: list[str]) -> str:
+        """One output of a multi-exec node: its statements, or straight on to what follows it."""
+        if not stmts:
+            return f"(:`{pin}` _)"
+        lines = [f"(:`{pin}`", *self.indent(stmts)]
+        lines[-1] += ")"
+        return "\n".join(lines)
 
     def orelse(self, stmts: list[ast.stmt]) -> list[str]:
         if not stmts:
@@ -512,7 +708,11 @@ class Fn:
 
     def loop(self, head: str, first: list[str], body: list[ast.stmt], last: list[str] | None = None) -> list[str]:
         saved = dict(self.wires)
-        code = first + self.block(without_continue(body, [])) + (last or [])
+        self.loop_depth += 1
+        try:
+            code = first + self.block(without_continue(body, [])) + (last or [])
+        finally:
+            self.loop_depth -= 1
         self.wires = {k: v for k, v in self.wires.items() if k in saved}
         lines = [head, *self.indent(code or ["_"])]
         lines[-1] += ")"
@@ -567,6 +767,11 @@ class Fn:
         code, t = self.expr(it)
         if t.k == "map":
             return self.for_map(s, it, "keys")
+        if t.k == "set" and isinstance(target, ast.Name) and index_name is None and self.native_loop_fits(
+            s, [(target.id, t.a[0])]
+        ):
+            value = self.uid("value")
+            return self.native_loop(f"(bind {value} (|SetForEach {code})", s.body, {target.id: (value, t.a[0])})
         if t.k == "set":
             code, t = f"(`{SETL}.Set_ToArray` {code})", T("array", a=t.a)
             code = self.lift(code, t)
@@ -583,14 +788,15 @@ class Fn:
             self.emit(self.wr(hold, code))
             code = self.rd(hold)
         start = self.expr(index_start, INT)[0] if index_start is not None else ""
-        if self.only_read_in(target.id, s, t.a[0]):
-            # Blueprint's way through an array it only reads: a counted loop and Get (a ref), which reads the
-            # element in place where For Each would copy it out of the array.
+        if by_ref(t.a[0]) and self.only_read_in(target.id, s, t.a[0]):
+            # Blueprint's way through an array it only reads: Get (a ref) reads the element in place, where For
+            # Each would copy it out of the array. The loop is a For Each over the indices: its own Get has
+            # nothing wired to it, and it reads the length on every turn as Python's loop does.
             index = self.uid("i")
             loop_wires = {target.id: (self.array_item(code, index), t.a[0])}
             if index_name is not None:
                 loop_wires[index_name] = (f"(+ {index} {start})" if start else index, INT)
-            return self.wired_loop(f"(for {index} (range (`{AL}.Array_Length` {code}))", [], s.body, loop_wires)
+            return self.wired_loop(f"(for ({self.uid('unread')} {index}) {code}", [], s.body, loop_wires)
         element, index = self.uid("e"), self.uid("i")
         self.declare(target.id, t.a[0], s)
         first = [self.wr(self.local_name(target.id), element)]
@@ -602,12 +808,20 @@ class Fn:
         """Whether a loop variable is only read, and only inside its loop (Python keeps it after the loop): then
         it can be the array's element in place. A struct's members changed through it (`x.n = 1`,
         `x.items.append(...)`) need it to be a copy, as the Python game's list holds values here."""
-        # A loop over the same name binds it again before reading it: what the other loop left there is unseen.
-        inside = {
-            id(node) for other in ast.walk(self.fn.node)
-            if isinstance(other, ast.For) and isinstance(other.target, ast.Name) and other.target.id == name
-            for node in ast.walk(other)
-        }
+        # This loop (also one the translator makes for a generator or a comprehension: it holds the source's own
+        # nodes), and any loop or comprehension that binds the same name again before reading it.
+        def binds(target: ast.AST) -> bool:
+            return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(target))
+
+        scopes: list[ast.AST] = [loop]
+        for other in ast.walk(self.fn.node):
+            if isinstance(other, ast.For) and binds(other.target):
+                scopes.append(other)
+            elif isinstance(other, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and any(
+                binds(gen.target) for gen in other.generators
+            ):
+                scopes.append(other)
+        inside = {id(node) for scope in scopes for node in ast.walk(scope)}
         for node in ast.walk(self.fn.node):
             if isinstance(node, ast.Name) and node.id == name and id(node) not in inside:
                 return False
@@ -681,6 +895,11 @@ class Fn:
             loop_vars = [(target.id, value_t, "Map_Values")]
         else:
             loop_vars = [(target.id, key_t, "Map_Keys")]
+        if self.native_loop_fits(s, [(name, item_t) for name, item_t, _ in loop_vars]):
+            key, value = self.uid("key"), self.uid("value")
+            pins = {"Map_Keys": key, "Map_Values": value}
+            wires = {name: (pins[function], item_t) for name, item_t, function in loop_vars}
+            return self.native_loop(f"(bind ({key} {value}) (|MapForEach {code})", s.body, wires)
         arrays = []
         for _, _, function in loop_vars:
             wire = self.uid("keys" if function == "Map_Keys" else "values")
@@ -690,12 +909,39 @@ class Fn:
         first = []
         loop_wires = {}
         for (name, item_t, _), array in zip(loop_vars, arrays, strict=True):
-            if self.only_read_in(name, s, item_t):
+            if by_ref(item_t) and self.only_read_in(name, s, item_t):
                 loop_wires[name] = (self.array_item(array, index), item_t)
             else:
                 self.declare(name, item_t, s)
                 first.append(self.wr(self.local_name(name), self.array_item(array, index)))
-        return self.wired_loop(f"(for {index} (range (`{AL}.Array_Length` {arrays[0]}))", first, s.body, loop_wires)
+        return self.wired_loop(f"(for ({self.uid('unread')} {index}) {arrays[0]}", first, s.body, loop_wires)
+
+    def native_loop_fits(self, s: ast.For, loop_vars: list[tuple[str, T]]) -> bool:
+        """Whether a map or set loop can be Blueprint's own For Each Loop (Map) or (Set). Its loop body ends with
+        a bare `(return)`, which in a graph without a result node (a function without outputs, an event) only
+        ends the chain: the Graph DSL would otherwise wire the body's end on to the statements after the loop.
+        Not with a `break` or `return` in the body, and only for variables read as they are: the node gives a
+        key or value by calling a function each time a statement reads it, which copies a struct or a string."""
+        if self.fn.returns or any(isinstance(n, (ast.Break, ast.Return)) for n in ast.walk(s)):
+            return False
+        return all(t.k not in ("struct", "str", "array", "map", "set", "any") and self.only_read_in(name, s, t)
+                   for name, t in loop_vars)
+
+    def native_loop(self, head: str, body: list[ast.stmt], wires: dict[str, tuple[str, T]]) -> list[str]:
+        """A For Each Loop (Map) or (Set): the loop body in its Loop Body pin, ended there; what follows the loop
+        goes on from Completed."""
+        saved = dict(self.wires)
+        self.wires.update(wires)
+        self.loop_depth += 1
+        try:
+            stmts = self.block(without_continue(body, []))
+        finally:
+            self.loop_depth -= 1
+            self.wires = {k: v for k, v in self.wires.items() if k in saved}
+            self.wires.update(saved)
+        lines = [head, *self.indent([self.arm("then", [*stmts, "(return)"]), "(:`CompletedPin` _)"])]
+        lines[-1] += ")"
+        return ["\n".join(lines)]
 
     def wired_loop(self, head: str, first: list[str], body: list[ast.stmt], wires: dict[str, tuple[str, T]]
                    ) -> list[str]:
@@ -724,10 +970,92 @@ class Fn:
             name = target.id
             if self.is_local(name):
                 self.declare(name, want)
+                if self.starts_empty(target):
+                    return []
                 ref = {"array": f"{AL}.Array_Clear", "map": f"{MAPL}.Map_Clear", "set": f"{SETL}.Set_Clear"}[want.k]
                 return [f"(`{ref}` {self.rd(self.local_name(name))})"]
+        if isinstance(target, ast.Name) and isinstance(value, ast.Subscript) and not isinstance(value.slice, ast.Slice):
+            alias = self.element_alias(target, value)
+            if alias is not None:
+                return alias
         code, have = self.expr(value, want)
+        if (isinstance(target, ast.Name) and isinstance(value, ast.Constant) and not value.value
+                and self.is_local(target.id) and self.starts_empty(target)):
+            self.declare(target.id, want or have, target)
+            return []
         return self.store(target, code, have)
+
+    def element_alias(self, target: ast.Name, value: ast.Subscript) -> list[str] | None:
+        """`x = data.items[i]` where `items` is the map's data (MapData, which nothing changes at run time) and x
+        a struct only read afterwards, by the statements after this one in its block: x reads the element in
+        place (Get (a ref)) instead of copying it into a local. Nothing the index or the array's owner reads may
+        change before x is last read (the last statement that reads it may assign them: it reads first)."""
+        name = target.id
+        if name in self.aliases and self.aliases[name] == id(target):
+            # The same statement compiled again (a loop body is compiled twice): the wire is made anew, since
+            # its index may read binds of this pass.
+            self.wires.pop(name, None)
+        if name in self.params or name in self.wires or self.store_count(name) != 1:
+            return None
+        allowed = (ast.Name, ast.Constant, ast.Attribute, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop,
+                   ast.expr_context)
+        if not all(isinstance(n, allowed) for n in ast.walk(value.slice)):
+            return None
+        root = value.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name):
+            return None
+        watched = {n.id for n in ast.walk(value.slice) if isinstance(n, ast.Name)} | {root.id}
+        rest = self.rest
+        reads = [k for k, st in enumerate(rest) if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(st))]
+        if not reads or not self.used_only_in(name, rest, {id(target)}):
+            return None
+        final = rest[reads[-1]]
+        changed = [st for st in rest[:reads[-1]] if self.binds_any(st, watched)]
+        if changed or (self.binds_any(final, watched) and not (
+                isinstance(final, (ast.Assign, ast.AugAssign)) and not self.binds_any_in(
+                    final.value, watched))):
+            return None
+        if any(isinstance(n, (ast.Assign, ast.AugAssign, ast.Call)) and self.rooted_at(n, name)
+               for st in rest for n in ast.walk(st)):
+            return None  # a member changed through it: the Python game's struct is a copy
+        (pair, pre, _) = self.capture(lambda: (self.expr(value.value), self.expr(value.slice, INT)))
+        (base, bt), (index, _) = pair
+        if pre or bt.k != "array" or bt.a[0].k != "struct" or f"`{ROOT}/MapData." not in base:
+            return None
+        self.wires[name] = (self.array_item(base, index), bt.a[0])
+        self.aliases[name] = id(target)
+        return []
+
+    @staticmethod
+    def binds_any(stmt: ast.AST, names: set[str]) -> bool:
+        return any(isinstance(n, ast.Name) and n.id in names and isinstance(n.ctx, ast.Store) for n in ast.walk(stmt))
+
+    @staticmethod
+    def binds_any_in(node: ast.AST, names: set[str]) -> bool:
+        return any(isinstance(n, ast.NamedExpr) and n.target.id in names for n in ast.walk(node))
+
+    @staticmethod
+    def rooted_at(node: ast.AST, name: str) -> bool:
+        """Whether an assignment changes, or a call is made on, a member of the name (`x.a = 1`, `x.items.append`)."""
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AugAssign) \
+            else [node.func.value] if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) else []
+        for target in targets:
+            root = target
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id == name and root is not target:
+                return True
+        return False
+
+    def starts_empty(self, target: ast.Name) -> bool:
+        """Whether assigning a zero value (0, false, "", None, an empty container) to this local can be left out:
+        the virtual machine zeroes a function's locals when it is called, and this is the local's first mention,
+        outside any loop (a loop's next turn would see the previous turn's value)."""
+        name = target.id
+        return (name not in self.params and name not in self.wires and self.loop_depth == 0
+                and self.first_seen.get(name) == id(target))
 
     def is_local(self, name: str) -> bool:
         if name in self.locals or name in self.shadow:
@@ -969,7 +1297,7 @@ class Fn:
         if isinstance(node, ast.BoolOp):
             return self.boolop(node, True)[0]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-            return f"(not {self.cond(node.operand)})"
+            return negate(self.cond(node.operand))
         code, t = self.expr(node)
         return self.truthy(code, t)
 
@@ -1186,8 +1514,10 @@ class Fn:
             t = FLOAT
         # A Select node of literals gives strings: an enum is chosen by a branch into a typed local, and so is a
         # container (a Select node does not take one).
+        # A Select evaluates both options: one that calls string, container search or engine functions is chosen
+        # by a branch instead, which runs only the option Python's conditional runs.
         simple = not any(i for _, i in pre_a + pre_b) and not unsafe_a and not unsafe_b and t.k not in (
-            "enum", "array", "map", "set")
+            "enum", "array", "map", "set") and not costly(a) and not costly(b)
         if simple:
             self.pre += pre_a + pre_b
             return f"(select `bool` {test} :`false` {self.fit(b, bt, t)} :`true` {self.fit(a, at, t)})", t
@@ -1221,7 +1551,7 @@ class Fn:
                 head = joined[0] if len(joined) == 1 else f"({'and' if is_and else 'or'} {' '.join(joined)})"
                 self.emit(self.wr(hold, head))
             current = self.rd(hold)
-            test = self.truthy(current, t) if is_and else f"(not {self.truthy(current, t)})"
+            test = self.truthy(current, t) if is_and else negate(self.truthy(current, t))
             lines = [f"(if {test}", *self.indent([c for c, _ in pre] + [self.wr(hold, code)])]
             lines[-1] += ")"
             self.emit("\n".join(lines))
@@ -1247,10 +1577,10 @@ class Fn:
         if none and isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
             code, _ = self.expr(left)
             valid = f"(`{SYS}.IsValid` {code})"
-            return valid if isinstance(op, (ast.IsNot, ast.NotEq)) else f"(not {valid})"
+            return valid if isinstance(op, (ast.IsNot, ast.NotEq)) else negate(valid)
         if isinstance(op, (ast.In, ast.NotIn)):
             inside = self.contains(left, right)
-            return inside if isinstance(op, ast.In) else f"(not {inside})"
+            return inside if isinstance(op, ast.In) else negate(inside)
         lc, lt = self.expr(left)
         rc, rt = self.expr(right, lt if lt.k in ("float", "enum", "name") else None)
         if {lt.k, rt.k} == {"int", "float"}:
@@ -1288,7 +1618,7 @@ class Fn:
 
     def unary(self, node: ast.UnaryOp, want: T | None) -> tuple[str, T]:
         if isinstance(node.op, ast.Not):
-            return f"(not {self.cond(node.operand)})", BOOL
+            return negate(self.cond(node.operand)), BOOL
         code, t = self.expr(node.operand, want)
         if isinstance(node.op, ast.USub):
             return f"(- {code})", t
@@ -1314,6 +1644,10 @@ class Fn:
         structs = [t for t in (lt, rt) if t.k == "struct"]
         result = structs[0] if structs else FLOAT if "float" in kinds else ANY if "any" in kinds else INT
         if op in (ast.Add, ast.Sub, ast.Mult):
+            if result == INT and is_literal(lc) and is_literal(rc) and "." not in lc + rc:
+                # Literal arithmetic (`key[5:6]`'s length) is one literal, not a node.
+                value = {ast.Add: int(lc) + int(rc), ast.Sub: int(lc) - int(rc), ast.Mult: int(lc) * int(rc)}[op]
+                return str(value), INT
             return f"({ {ast.Add: '+', ast.Sub: '-', ast.Mult: '*'}[op]} {lc} {rc})", result
         if op is ast.Div:
             if not (is_literal(rc) and float(rc) != 0):
@@ -1332,8 +1666,14 @@ class Fn:
                 if is_literal(lc) and is_literal(rc):
                     return f"(mod {lc} {rc})", INT
                 return f"(mod (+ (mod {lc} {rc}) {rc}) {rc})", INT
-            # Python's sign rule (the result takes the divisor's sign), which fmod does not follow.
-            return f"(- {lc} (* (`{ML}.FFloor` (/ {self.fit(lc, lt, FLOAT)} {self.fit(rc, rt, FLOAT)})) {rc}))", FLOAT
+            # Python's sign rule (the result takes the divisor's sign), which fmod does not follow. Each operand
+            # is written twice: one that is more than a variable or literal is bound once, so it runs once.
+            lc, rc = self.fit(lc, lt, FLOAT), self.fit(rc, rt, FLOAT)
+            if not plain(lc):
+                lc = self.bound_once(lc)
+            if not plain(rc):
+                rc = self.bound_once(rc)
+            return f"(- {lc} (* (`{ML}.FFloor` (/ {lc} {rc})) {rc}))", FLOAT
         if op is ast.Pow:
             return f"(`{ML}.MultiplyMultiply_FloatFloat` {self.fit(lc, lt, FLOAT)} {self.fit(rc, rt, FLOAT)})", FLOAT
         if op in (ast.BitAnd, ast.BitOr, ast.BitXor):
@@ -1393,18 +1733,18 @@ class Fn:
                 names = self.breaks[(bt.n, base)] = [self.uid("b") for _ in struct.fields]
                 self.emit(f"(bind ({' '.join(names)}) (break `{self.path(bt)}` {base}))", False)
             return names[index], struct.fields[index].type
-        if bt.n == "Vector" and name in ("x", "y", "z"):
-            return f"(.{name} {base})", FLOAT
-        if bt.n == "Rotator" and name in ("pitch", "yaw", "roll"):
-            return f"(.{name} {base})", FLOAT
         if bt.n == "Transform" and name in ("location", "rotation", "scale"):
             return f"(.{name} {base})", T("struct", "Rotator" if name == "rotation" else "Vector")
-        breakers = {"Vector2D": f"{ML}.BreakVector2D", "LinearColor": f"{ML}.BreakColor",
+        # An engine struct is broken once for all the members a block reads, as a source struct is.
+        breakers = {"Vector": f"{ML}.BreakVector", "Rotator": f"{ML}.BreakRotator",
+                    "Vector2D": f"{ML}.BreakVector2D", "LinearColor": f"{ML}.BreakColor",
                     "HitResult": "GameplayStatics.BreakHitResult"}
         if bt.n in breakers:
             schema = self.api.get(breakers[bt.n])
-            names = [self.uid("b") for _ in schema.outputs]
-            self.emit(f"(bind ({' '.join(names)}) (`{breakers[bt.n]}` {base}))", False)
+            names = self.breaks.get((bt.n, base))
+            if names is None:
+                names = self.breaks[(bt.n, base)] = [self.uid("b") for _ in schema.outputs]
+                self.emit(f"(bind ({' '.join(names)}) (`{breakers[bt.n]}` {base}))", False)
             for bound, pin in zip(names, schema.outputs, strict=True):
                 if pin.name.lower() == name.lower():
                     return bound, pin.type
@@ -1457,6 +1797,13 @@ class Fn:
                 return f"(`{SL}.Right` {base} {self.expr(index.operand, INT)[0]})", STR
             return f"(`{SL}.GetSubstring` {base} {self.expr(index, INT)[0]} 1)", STR
         raise self.fail(f"cannot index {bt}", node)
+
+    def bound_once(self, code: str) -> str:
+        """A pure expression read twice in one statement, as one node: the graph shares its output, and the
+        statement runs it once."""
+        wire = self.uid("v")
+        self.emit(f"(bind {wire} {code})", False)
+        return wire
 
     @staticmethod
     def array_item(base: str, index: str) -> str:
@@ -1744,7 +2091,10 @@ class Fn:
         cls = self.p.cls(name)
         if cls is not None:
             t = T("object", name)
-            outer = "self" if self.cls is not None else (self.fn.params[0].name if self.fn.params else "null")
+            # Its outer: the object whose method makes it, a library function's first object parameter, else
+            # the game instance, which outlives every table filled at start.
+            params = [p for p in self.fn.params if p.type.k == "object"]
+            outer = "self" if self.cls is not None else (params[0].name if params else self.globals_object())
             if node.keywords and node.keywords[0].arg == "outer":
                 outer = self.expr(node.keywords[0].value)[0]
             made = self.uid("new")

@@ -146,6 +146,61 @@ def called_methods(prog: Program) -> set[str]:
     return found
 
 
+MUTATORS = {"append", "extend", "insert", "remove", "pop", "clear", "add", "discard", "update", "setdefault"}
+
+
+def const_methods(prog: Program) -> set[int]:
+    """The methods a Blueprint can mark Const: they change nothing of `self` (no member assigned, no container of
+    it changed, `self` handed to no call) and call only such methods of their own class. Not overrides or
+    overridden methods (a Const function must match the function it overrides), not engine events or remote
+    calls."""
+    methods = {id(m): (c, m) for mod in prog.modules.values() for c in mod.classes.values() for m in c.methods.values()}
+
+    def root(node: ast.AST) -> ast.AST:
+        while isinstance(node, (ast.Attribute, ast.Subscript)):
+            node = node.value
+        return node
+
+    candidates: dict[int, set[str]] = {}
+    for key, (cls, m) in methods.items():
+        if m.rpc or m.name in EVENTS or m.name == "post_init" or prog.method_of(cls.parent, m.name) is not None:
+            continue
+        if any(m.name in other.methods for mod in prog.modules.values() for other in mod.classes.values()
+               if other is not cls and cls in prog.chain(other.name)):
+            continue
+        calls: set[str] = set()
+        clean = True
+        for node in ast.walk(m.node):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
+                node, (ast.AugAssign, ast.AnnAssign)) else node.targets if isinstance(node, ast.Delete) else []
+            if any(isinstance(root(t), ast.Name) and root(t).id == "self" and t is not root(t) for t in targets):
+                clean = False
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Attribute) and isinstance(root(func.value), ast.Name) and root(func.value).id == "self":
+                    if func.value is root(func.value):
+                        calls.add(func.attr)  # self.method(...)
+                    elif func.attr in MUTATORS:
+                        clean = False  # self.items.append(...)
+                if any(isinstance(a, ast.Name) and a.id == "self" for a in [*node.args, *(k.value for k in node.keywords)]):
+                    clean = False
+        if clean:
+            candidates[key] = calls
+    const: set[int] = set(candidates)
+    changed = True
+    while changed:
+        changed = False
+        for key in list(const):
+            cls, _ = methods[key]
+            for name in candidates[key]:
+                callee = prog.method_of(cls.name, name)
+                if callee is None or id(callee) not in const:
+                    const.discard(key)
+                    changed = True
+                    break
+    return const
+
+
 def default_text(prog: Program, module, node) -> str | None:
     if node is None:
         return None
@@ -158,9 +213,28 @@ def default_text(prog: Program, module, node) -> str | None:
     return str(value)
 
 
+def variable_tooltip(module, line: int) -> str:
+    """A variable's tooltip: the comment at the end of its declaration, else the comment lines above it."""
+    if not line:
+        return ""
+    return module.comment_on(line) or " ".join(module.comment_above(line))
+
+
 def translate(prog: Program, api: Api) -> dict:
     reg = prog.reg
     plan: dict = {"blueprints": [], "structs": [], "signatures": [], "bodies": [], "class_paths": {}}
+    const = const_methods(prog)
+
+    def function_flags(fn: Func) -> dict:
+        """A function's details: its module as category, its docstring as tooltip, Private for a `_name`, Const
+        for a method that changes nothing of its object."""
+        flags: dict = {"category": fn.module.name, "tooltip": ast.get_docstring(fn.node) or ""}
+        if fn.name.startswith("_"):
+            flags["access"] = "Private"
+        if id(fn) in const or any(id(m) in const for m in ([fn.cls.methods.get(fn.name)] if fn.cls else []) if m):
+            flags["bIsConst"] = True
+        return flags
+
     dsl_dir = OUT / "dsl"
     dsl_dir.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
@@ -183,7 +257,9 @@ def translate(prog: Program, api: Api) -> dict:
         ]
         plan["blueprints"].append({"path": path, "parent": parent, "variables": variables,
                                    "functions": [f.name for f in functions if f.name not in overrides],
-                                   "overrides": overrides})
+                                   "overrides": overrides,
+                                   "function_flags": {f.name: function_flags(f) for f in functions
+                                                      if f.name not in overrides and f.name != CONSTRUCTION_SCRIPT}})
         plan["class_paths"][path.rsplit("/", 1)[-1]] = path
         if not functions:
             return
@@ -284,6 +360,15 @@ def translate(prog: Program, api: Api) -> dict:
         blueprint(f"{ROOT}/{name}", cls.parent, variables, functions)
         entry = plan["blueprints"][-1]
         entry["remove"] = removed
+        entry["variable_meta"] = {
+            v.name: {"category": cls.module.name, "tooltip": variable_tooltip(cls.module, v.line)}
+            for v in cls.fields.values() if v.name not in components
+        }
+        if name == "DoomGlobals":
+            entry["variable_meta"].update({
+                f"{m.name}_{g}": {"category": m.name, "tooltip": variable_tooltip(m, m.global_lines.get(g, 0))}
+                for m in prog.modules.values() for g in m.globals
+            })
         entry["remote"] = [
             {"name": m.name, "flags": FUNC_NET | FUNC_WHERE[m.rpc] | (FUNC_RELIABLE if m.reliable else 0)}
             for m in remote
@@ -306,6 +391,13 @@ def translate(prog: Program, api: Api) -> dict:
                     errors.append(f"{cls.module.file}: {name}.{var.name}: the declared value is no constant")
                 else:
                     entry["defaults"][var.name] = {"value": value}
+        if name == "DoomGlobals":
+            # The module tables written out as constants (init_tables fills the others).
+            for module in prog.modules.values():
+                for global_name, table in module.global_defaults.items():
+                    # A map goes as its pairs: JSON would make its keys strings.
+                    value = {"pairs": [[k, v] for k, v in table.items()]} if isinstance(table, dict) else {"value": table}
+                    entry["defaults"][f"{module.name}_{global_name}"] = value
         events = []
         for method in cls.methods.values():
             if method.name in inline:
@@ -397,8 +489,9 @@ def main(argv: list[str]) -> int:
     # Assets cannot be rebuilt while a Play-In-Editor session uses them.
     client.python(STOP_PLAY)
     failed = False
-    phases = ["assets", "clear", "signatures", "overrides", "remote", "bodies", "compile", "defaults", "save"] if (
-        sig_changed or "--all" in argv) else ["remote", "bodies", "compile", "defaults", "save"]
+    phases = ["assets", "clear", "signatures", "overrides", "remote", "bodies", "metadata", "compile", "defaults",
+              "save"] if (sig_changed or "--all" in argv) else ["remote", "bodies", "metadata", "compile", "defaults",
+                                                                "save"]
     if "--assets" in argv and "assets" not in phases:
         phases.insert(0, "assets")
     for phase in phases:

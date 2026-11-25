@@ -232,12 +232,45 @@ async def apply_defaults():
         cdo = unreal.get_default_object(bp.generated_class())
         for key, value in item["defaults"].items():
             try:
-                wanted = class_of(value["class"]) if "class" in value else value["value"]
+                wanted = class_of(value["class"]) if "class" in value else (
+                    {k: v for k, v in value["pairs"]} if "pairs" in value else value["value"])
                 if cdo.get_editor_property(key) != wanted:
                     cdo.set_editor_property(key, wanted)
                     report["done"].append("default " + item["path"] + "." + key)
             except Exception as exc:
                 report["errors"].append(item["path"] + "." + key + ": " + str(exc))
+        await asyncio.sleep(0)
+
+
+async def apply_metadata():
+    """What a Blueprint's details panels say: each function's category, tooltip, access and Const flag, each
+    variable's category and tooltip. Only what differs is written."""
+    tool = "BlueprintToolsets.BlueprintToolset."
+    for item in plan["blueprints"]:
+        bp = blueprint(item["path"])
+        ref = {"refPath": asset_ref(item["path"])}
+        for name, flags in item.get("function_flags", {}).items():
+            if BEL.find_graph(bp, name) is None:
+                continue
+            graph = {"refPath": asset_ref(item["path"]) + ":" + name}
+            have = await call_tool(tool + "GetFunctionFlags", graph=graph)
+            have = json.loads(have) if isinstance(have, str) else have
+            wanted = {key: value for key, value in flags.items() if (have or {}).get(key) != value}
+            if wanted:
+                await call_tool(tool + "SetFunctionFlags", graph=graph, flags=wanted)
+                report["done"].append("flags " + item["path"] + "." + name)
+        have_vars = {str(n) for n in BEL.list_member_variable_names(bp)}
+        for name, meta in item.get("variable_meta", {}).items():
+            if name not in have_vars:
+                continue
+            if meta.get("category") and await call_tool(tool + "GetVariableCategory", blueprint=ref,
+                                                        variableName=name) != meta["category"]:
+                await call_tool(tool + "SetVariableCategory", blueprint=ref, variableName=name,
+                                category=meta["category"])
+            if meta.get("tooltip") and await call_tool(tool + "GetVariableTooltip", blueprint=ref,
+                                                       variableName=name) != meta["tooltip"]:
+                await call_tool(tool + "SetVariableTooltip", blueprint=ref, variableName=name,
+                                tooltip=meta["tooltip"])
         await asyncio.sleep(0)
 
 
@@ -414,6 +447,8 @@ elif PHASE == "compile":
     await compile_all()
 elif PHASE == "defaults":
     await apply_defaults()
+elif PHASE == "metadata":
+    await apply_metadata()
 elif PHASE == "save":
     EAL.save_directory("/Game/DoomBP", only_if_is_dirty=True, recursive=True)
 json.dumps(report)

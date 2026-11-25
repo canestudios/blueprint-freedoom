@@ -11,12 +11,12 @@ in unrealpy-freedoom and brought over (below).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/frame-dark.svg">
-  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.67 ms (1.3 times faster than UnrealPy), UnrealPy 0.85 ms, Blueprints 1.23 ms (1.4 times slower).">
+  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.67 ms (1.3 times faster than UnrealPy), UnrealPy 0.85 ms, Blueprints 1.21 ms (1.4 times slower).">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/functions-dark.svg">
-  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 50 of the 58 functions, 54 with Native modules. Blueprint time over UnrealPy time, median per kind of work: animation and sprites 5.9 times, scans over the map 5.5, network and lit mode 4.3, bare loops 4.3, menus, console and saves 3.2, level setup 3.1, level queries 2.4, monster AI 1.4, calls into the engine 1.2, player state 0.55.">
+  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 50 of the 58 functions, 52 with Native modules. Blueprint time over UnrealPy time, median per kind of work: animation and sprites 6.4 times, scans over the map 4.5, bare loops 4.4, network and lit mode 4.2, menus, console and saves 3.2, level setup 3.1, level queries 2.3, monster AI 1.3, calls into the engine 1.2, player state 0.56.">
 </picture>
 
 <picture>
@@ -33,11 +33,11 @@ cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. Measured on
 takes part. What the numbers say:
 
 - **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.85 ms in
-  UnrealPy and 1.23 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
-  pathfinding, string work, plain loops) takes 2× to 19× longer as Blueprints: `targets` 19×,
-  `secret_total` 12×, `find_sprite_view` 7.0×, `state_frame` 5.9×, `route` 2.6×.
+  UnrealPy and 1.21 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
+  pathfinding, string work, plain loops) takes 2× to 12× longer as Blueprints: `weapon_frame` 12×,
+  `targets` 7.5×, `secret_total` 6.9×, `find_sprite_view` 6.4×, `state_frame` 4.7×, `route` 2.3×.
 - **Native Modules make the same Python faster again, unchanged.** Compiled with Cython, the frame takes
-  0.67 ms, 1.8× faster than the Blueprints, and UnrealPy wins 54 of the 58 functions. Pure Python gains
+  0.67 ms, 1.8× faster than the Blueprints, and UnrealPy wins 52 of the 58 functions. Pure Python gains
   most (`state_frame` 2.5×, `targets` 2.1×), code that calls the engine least (`ray` 1.02×).
 - **Cython's annotation typing does not speed it up.** With every module UnrealPy can compile compiled with
   annotation typing (**Native Annotation Typing**: the game's modules, UnrealPy's `ue` package,
@@ -46,21 +46,23 @@ takes part. What the numbers say:
   is 0.5% slower. Functions that take numbers but work on the map's Python lists and dicts get slower,
   up to 1.7× (`sector_at`): a typed number becomes a C double, and turns back into a new Python object wherever
   it meets one. First measured in the [annotation typing report](bench/results/2026-11-24-annotation-typing.md).
-- **Idiomatic Blueprints narrow the gap a little.** The Blueprints were first a line-by-line port of the Python
-  game. Writing them as Blueprints are meant to be written (arrays read by reference, names as Names, the
-  game instance cast once per call, a Branch for an expensive condition, the Construction Script and Class
-  Defaults) made the Blueprint frame 15% faster (1.44 ms, [the literal port's report](bench/results/2026-11-25-shipping-literal-port.md))
-  and the median function 6% faster: `find_sprite_view` 2.4×, `plan_movers` 1.6×, `mover_values` 1.5×. The rest
-  of the gap is the Blueprint virtual machine's own cost per node: a loop over the map's sectors takes the same
-  84 µs whether it copies each sector out of the array or reads it in place (`secret_total`).
+- **Idiomatic Blueprints narrow the gap; they do not close it.** The Blueprints were first a line-by-line port
+  of the Python game. Writing them as Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms))
+  made the Blueprint frame 16% faster (1.44 ms in [the literal port](bench/results/2026-11-25-shipping-literal-port.md),
+  1.23 ms after [a first pass](bench/results/2026-11-25-shipping-idiomatic1.md), 1.21 ms now) and the median
+  function 1.12× as fast: `find_sprite_view` 2.6×, `targets` 2.5×, `use` 2.3×, `secret_total` 1.8×. Reading an
+  array in place pays where a loop would copy large structs: `secret_total`, a loop over the map's sectors, took
+  84 µs while it copied each sector out of the array and takes 47 µs reading it in place. What remains is the
+  virtual machine's own cost per node: the same loop still takes 6.9× as long as in bytecode Python.
 - **Engine work costs about the same.** Where the time goes into the engine, both sides call the same C++:
-  `ray` 1.2×, `refresh_door` 1.0×, the level's `build` 1.1×. Monster AI, which traces lines to the marine,
-  is close: `sees` 0.88× and `look` 0.92× favour the Blueprints, `tick_awake` 1.4× UnrealPy.
+  `ray` 1.2×, `refresh_door` 1.1×, the level's `build` 1.2×; `aim_direction`, a fan of line traces, 0.78×
+  favours the Blueprints. Monster AI, which traces lines to the marine, is close: `sees` 0.86× and `look` 0.89×
+  favour the Blueprints, `tick_awake` 1.3× UnrealPy.
 - **Blueprints win at reading and writing engine objects field by field.** Each property of an engine object
   that Python touches is a trip through UnrealPy's binding; a Blueprint reads it in place. `pickup` and `hurt`,
   which set several replicated fields of the player state, run 1.6× and 2.0× as fast as Blueprints (1.3× and
-  1.8× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 1.8× as
-  fast as a Blueprint than in bytecode Python (1.4× against Native): Python builds each of the save's structs
+  1.7× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 1.9× as
+  fast as a Blueprint than in bytecode Python (1.5× against Native): Python builds each of the save's structs
   (one per thing, door and floor) and hands them to the binding, where the port writes the fields in place.
 
 The [full report](bench/results/2026-11-25-shipping.md) has every function's times on every side;
@@ -96,34 +98,70 @@ parsed, never run), and `tools/build.py` turns it into Blueprint assets:
 
 - a module's functions become one Blueprint function library (`/Game/DoomBP/<module>`);
 - a class becomes a Blueprint class with the same variables and functions; `class X(Struct)` a struct;
-- a module's tables and variables live on the game instance (`DoomGlobals`), filled at start by the
-  module's generated `init_tables`, as Python fills them at import;
+- a module's tables and variables live on the game instance (`DoomGlobals`): a table of plain constants is
+  its Class Default, and the module's generated `init_tables` fills the others at start, as Python fills them
+  at import;
 - every Python local is a Blueprint local variable and every expression a tree of pure nodes, so a
   function runs the same steps in the same order as its source.
 
 ### Blueprint idioms
 
-The graphs do those steps the way a Blueprint does them, not the way Python's interpreter does:
+The graphs do those steps the way a Blueprint does them, not the way Python's interpreter does.
 
-- **Arrays are read in place.** A loop that only reads its array is a For Loop over the indices with
-  **Get (a ref)**, and `items[i]` is a Get (a ref) too: an element is never copied out of its array to be read.
-  A loop that changes a struct element, or keeps its variable after the loop, copies it, as Python's list of
-  values here needs. A dict loop takes the map's Keys and Values once and reads them by index.
+Reading data:
+
+- **Arrays are read in place.** `items[i]` is a **Get (a ref)**, and a loop that only reads its array (also
+  the loop of a generator or a comprehension) is a For Loop over the indices with a Get (a ref): a struct or
+  a string is never copied out of its array to be read. A loop that changes a struct element, rebinds its
+  variable or keeps it after the loop copies the element, as Python's list of values here needs. A loop over
+  objects is a For Each: Get (a ref) fetches an object with a call that copies it at every read, so one copy
+  per turn is the cheaper way.
+- **The level's data is read where it lies.** `sector = data.sectors[i]`, where the map's data (which nothing
+  changes at run time) is only read afterwards, is a wire from the Get (a ref), not a local holding a copy.
+- **An engine struct is broken once.** A Vector's or a Rotator's members come from one Break node that the
+  block's statements share, as a struct of the sources does, not from a member read each time.
 - **Identifiers are Names**: the kinds of moving sector (`door`, `floor`, `ceiling`) and the actions of the
   special lines (`lift`, `crush`...), which a Name compares and copies as a number.
+- **Constant tables are Class Defaults.** The module tables of plain numbers, booleans and strings (56 of
+  them) are written out as the game instance's Class Defaults, not built by statements at start.
+- **A list kept in a table is an object** (`FrameList`, `ActionList`): a Map gives a struct value out as a
+  copy, an object as a reference. The BSP nodes' lines are reals, as their only use is real arithmetic.
 - **The game instance is cast once per call.** The module tables live on `DoomGlobals`; a function that reads
   them casts the game instance into a local at its start instead of at every read.
+
+Control flow:
+
 - **An expensive condition is behind a Branch.** Blueprint's AND and OR evaluate every operand; an operand that
   calls string, container search or engine functions is skipped by a Branch when the ones before it decide,
-  as Python's `and`/`or` skip it.
+  as Python's `and`/`or` skip it. `if a and b:` without an `else` is a Branch inside a Branch, and a
+  conditional expression whose options make such calls is a Branch, not a Select (which evaluates both).
+- **A chain of `elif`s on one value is a Switch**: Switch on Name, or Switch on Int where the cases are
+  consecutive numbers.
+- **A cast that is checked is a Cast node**: `x = cast(T, y)` followed by `if x is None: return` takes the
+  Cast node's Cast Failed pin to the return.
+- **A loop over a dict or a set is For Each Loop (Map) or (Set)** where the function has no outputs, the loop
+  has no `break` or `return`, and its variables are only read and are numbers, Names, booleans or objects (the
+  node gives a key or value through a call at every read, which would copy a struct or a string). Elsewhere, a
+  dict loop takes the map's Keys and Values once and reads them by index.
+
+Functions and classes:
+
 - **Construction and defaults are the engine's.** A class's `post_init` is its Construction Script (the
-  engine runs the parent's first), and the values its variables start with are its Class Defaults.
+  engine runs the parent's first), and the values its variables start with are its Class Defaults. A local
+  starts empty on every call, so a local's first assignment makes no node when it sets zero, `""`, `None` or
+  an empty container outside a loop.
 - **Engine events hold their code** (BeginPlay, EndPlay, the overlaps) where it needs no local variables;
   otherwise the event calls the method's function. Every `tick` is a function the Tick event calls: the
   benchmark calls each actor's tick as the engine would, and an event cannot be called from another Blueprint.
+- **Fewer nodes for the same steps.** Arithmetic on literals is one literal, `not (a == b)` is a `!=`, and
+  Python's `%` on reals, which reads each operand twice, computes an operand that is more than a variable once.
 
-Blueprint's own For Each Loop (Map) and (Set) nodes are not used: the Graph DSL wires the end of their loop
-body on to the statements after them, which would leave the loop after one turn.
+What the editor shows:
+
+- **The source's comments are comment boxes** around the nodes of the statement below them; a function's
+  docstring is its tooltip, a variable's comment its tooltip.
+- **Functions and variables are sorted by module** (their Category), a `_name` method is Private, and a method
+  that changes nothing of its object (37 of them) is Const.
 
 The translator writes the graphs in Epic's Graph DSL (the `BlueprintToolsets` plugin) and applies them through
 the editor's MCP server (`ModelContextProtocol` plugin); the generated DSL of every function is kept in

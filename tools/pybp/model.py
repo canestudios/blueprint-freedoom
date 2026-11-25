@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import math
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,22 @@ class SourceError(Exception):
         super().__init__(f"{file}:{line}: {message}" if file else f"line {line}: {message}")
 
 
+
+def read_comments(path: Path) -> dict[int, tuple[str, bool]]:
+    """A source file's comments by line: their text without the `#`, and whether they are alone on their line."""
+    found: dict[int, tuple[str, bool]] = {}
+    with path.open(encoding="utf-8") as handle:
+        lines = handle.readlines()
+    with path.open(encoding="utf-8") as handle:
+        for token in tokenize.generate_tokens(handle.readline):
+            if token.type == tokenize.COMMENT:
+                line, column = token.start
+                text = token.string.lstrip("#").strip()
+                alone = not lines[line - 1][:column].strip()
+                if text:
+                    found[line] = (text, alone)
+    return found
+
 @dataclass
 class Var:
     name: str
@@ -35,6 +52,7 @@ class Var:
     default: ast.AST | None = None
     rep: str = ""  # "", "replicated" or "notify"
     notify: str = ""
+    line: int = 0  # its declaration's line in the source
 
 
 @dataclass
@@ -86,6 +104,25 @@ class Module:
     globals: dict[str, tuple[T, ast.AST | None]] = field(default_factory=dict)
     # Module-level statements (tables being filled, mostly): the body of the module's `init_tables` function.
     init_body: list[ast.stmt] = field(default_factory=list)
+    # Tables written out as constants: Class Defaults of the game instance, by global name.
+    global_defaults: dict[str, Any] = field(default_factory=dict)
+    global_lines: dict[str, int] = field(default_factory=dict)  # each global's declaration line
+    # The source's comments by line: their text, and whether the comment is alone on its line.
+    comments: dict[int, tuple[str, bool]] = field(default_factory=dict)
+
+    def comment_above(self, line: int) -> list[str]:
+        """The comment lines directly above a line (alone on their lines, no blank line between)."""
+        found: list[str] = []
+        line -= 1
+        while line in self.comments and self.comments[line][1]:
+            found.insert(0, self.comments[line][0])
+            line -= 1
+        return found
+
+    def comment_on(self, line: int) -> str:
+        """The comment at the end of a line of code, or ""."""
+        text, alone = self.comments.get(line, ("", True))
+        return "" if alone else text
     funcs: dict[str, Func] = field(default_factory=dict)
     imports: dict[str, tuple[str, str]] = field(default_factory=dict)  # local name -> (module, name or "")
     classes: dict[str, Cls] = field(default_factory=dict)
@@ -146,6 +183,7 @@ class Program:
         # Names first, so that types in any file may mention structs and classes of any other.
         for name, (path, tree) in trees.items():
             module = self.modules[name] = Module(name, str(path))
+            module.comments = read_comments(path)
             for node in tree.body:
                 if isinstance(node, ast.ClassDef):
                     base = ast.unparse(node.bases[0]) if node.bases else "Object"
@@ -173,6 +211,30 @@ class Program:
             node.lineno = module.init_body[0].lineno
             module.funcs["init_tables"] = Func("init_tables", [], [], node, module)
 
+    def constant_table(self, module: Module, declared: T, value: ast.AST | None) -> Any:
+        """A list, set or dict of numbers, booleans and strings written out as constants (its value for editor
+        Python: a list, a list for a set, a dict), else None. Structs and objects are made by init_tables."""
+        plain = ("int", "float", "bool", "str", "name")
+        if declared.k not in ("array", "set", "map") or any(arg.k not in plain for arg in declared.a):
+            return None
+
+        def item(node: ast.AST) -> Any:
+            found = self.const(module, node)
+            if isinstance(found, (bool, int, float, str)):
+                return found
+            raise NotConst(ast.unparse(node))
+
+        try:
+            if declared.k == "array" and isinstance(value, ast.List):
+                return [item(e) for e in value.elts]
+            if declared.k == "set" and isinstance(value, ast.Set):
+                return list(dict.fromkeys(item(e) for e in value.elts))  # in the order init_tables added them
+            if declared.k == "map" and isinstance(value, ast.Dict) and all(k is not None for k in value.keys):
+                return {item(k): item(v) for k, v in zip(value.keys, value.values, strict=True)}
+        except NotConst:
+            return None
+        return None
+
     @staticmethod
     def store_global(name: str, value: ast.AST, at: ast.AST) -> ast.stmt:
         assign = ast.Assign([ast.Name(name, ast.Store())], value)
@@ -198,9 +260,14 @@ class Program:
             declared = self.reg.parse(node.annotation)
             is_global = isinstance(node.annotation, ast.Subscript) and ast.unparse(node.annotation.value) == "Global"
             if is_global or declared.k in ("array", "map", "set", "struct", "object"):
-                # A variable of the game: it lives on the game instance, and init_tables gives it its value.
+                # A variable of the game: it lives on the game instance. A table written out as constants is the
+                # game instance's Class Default; init_tables gives any other value.
                 module.globals[name] = (declared, node.value)
-                if node.value is not None and not (isinstance(node.value, ast.Constant) and node.value.value is None):
+                module.global_lines[name] = node.lineno
+                table = self.constant_table(module, declared, node.value)
+                if table is not None:
+                    module.global_defaults[name] = table
+                elif node.value is not None and not (isinstance(node.value, ast.Constant) and node.value.value is None):
                     module.init_body.append(self.store_global(name, node.value, node))
             else:
                 module.consts[name] = (declared, self.const(module, node.value))
@@ -230,7 +297,7 @@ class Program:
     def declare_class(self, module: Module, cls: Cls, node: ast.ClassDef) -> None:
         for item in node.body:
             if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                var = Var(item.target.id, self.reg.parse(item.annotation), item.value)
+                var = Var(item.target.id, self.reg.parse(item.annotation), item.value, line=item.lineno)
                 value = item.value
                 if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
                     if value.func.id == "replicated":

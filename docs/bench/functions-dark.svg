@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="680" viewBox="0 0 800 680" role="img" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-<title>UnrealPy is faster in 50 of the 58 functions (54 with Native)</title>
-<desc>targets: 19×; secret_total: 12×; weapon_frame: 11×; intermission_stats: 9.4×; sprite_material: 8.3×; cross_lines: 7.4×; find_sprite_view: 7.0×; specials_tick: 6.9×; mover_values: 6.8×; menu_rows: 6.6×; console_apply: 6.5×; state_frame: 5.9×; empty: 5.6×; sprite_view: 5.6×; weapon_time: 5.5×; plan_movers: 4.9×; neighbours: 4.6×; build_portals: 4.4×; hash_noise: 4.3×; base_xy: 4.3×; sector_factor: 4.3×; segments_cross: 4.1×; use: 4.1×; squeeze: 3.6×; base_player: 3.2×; console_execute: 3.2×; search_portals: 3.1×; locate_sector: 2.6×; route: 2.6×; refresh_all: 2.4×; sector_at: 2.4×; blast: 2.3×; sector_floor: 2.2×; floor: 2.1×; current_ammo: 2.1×; surface_normals: 2.1×; tick_materials: 2.1×; noise_alert: 2.0×; view_rotation: 2.0×; ceiling: 1.8×; restart: 1.7×; portal_open: 1.6×; in_reach: 1.4×; tick_awake: 1.4×; where_am_i: 1.3×; show_sprite: 1.2×; tick_asleep: 1.2×; ray: 1.2×; build: 1.1×; refresh_door: 1.0×; think: 0.97×; closest_player: 0.95×; look: 0.92×; aim_direction: 0.90×; sees: 0.88×; pickup: 0.62×; snapshot: 0.56×; hurt: 0.49×</desc>
+<title>UnrealPy is faster in 50 of the 58 functions (52 with Native)</title>
+<desc>weapon_frame: 12×; sprite_material: 8.8×; targets: 7.5×; secret_total: 6.9×; menu_rows: 6.7×; console_apply: 6.6×; mover_values: 6.5×; weapon_time: 6.4×; find_sprite_view: 6.4×; cross_lines: 6.1×; sprite_view: 5.9×; specials_tick: 5.6×; intermission_stats: 5.4×; empty: 5.4×; state_frame: 4.7×; plan_movers: 4.5×; base_xy: 4.4×; build_portals: 4.3×; neighbours: 4.2×; sector_factor: 4.2×; use: 3.4×; hash_noise: 3.4×; base_player: 3.3×; console_execute: 3.2×; search_portals: 3.1×; segments_cross: 3.0×; squeeze: 2.6×; locate_sector: 2.6×; refresh_all: 2.4×; route: 2.3×; sector_at: 2.3×; current_ammo: 2.2×; view_rotation: 2.2×; sector_floor: 2.1×; tick_materials: 2.1×; noise_alert: 2.0×; floor: 1.9×; blast: 1.9×; restart: 1.9×; ceiling: 1.8×; surface_normals: 1.8×; portal_open: 1.7×; tick_awake: 1.3×; in_reach: 1.3×; where_am_i: 1.3×; show_sprite: 1.3×; tick_asleep: 1.2×; build: 1.2×; ray: 1.2×; refresh_door: 1.1×; think: 0.99×; closest_player: 0.93×; look: 0.89×; sees: 0.86×; aim_direction: 0.78×; pickup: 0.62×; snapshot: 0.52×; hurt: 0.50×</desc>
 <rect x="0.5" y="0.5" width="799" height="679" rx="12" fill="#1a1a19" stroke="rgba(255,255,255,0.10)"/>
-<text x="28.0" y="44.0" font-size="19" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy is faster in 50 of the 58 functions (54 with Native)</text>
+<text x="28.0" y="44.0" font-size="19" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy is faster in 50 of the 58 functions (52 with Native)</text>
 <text x="28.0" y="68.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">Each dot is one function of the game: how many times longer it takes as a Blueprint than in</text>
 <text x="28.0" y="88.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">UnrealPy (both Shipping builds, UnrealPy with its defaults). Right of 1×, UnrealPy is faster.</text>
 <circle cx="349.3333333333333" cy="116" r="5.0" fill="#898781"/>
@@ -27,96 +27,96 @@
 <text x="674.7" y="608.0" font-size="12" fill="#898781" text-anchor="middle" font-weight="400">32×</text>
 <text x="471.0" y="630.0" font-size="12" fill="#898781" text-anchor="middle" font-weight="400">Blueprint time ÷ UnrealPy time (log scale)</text>
 <text x="28.0" y="150.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Animation and sprites</text>
-<text x="28.0" y="167.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">7 functions, median 5.9×</text>
-<g><title>view_rotation (Animation and sprites): UnrealPy 0.219 µs, Blueprint 0.433 µs per call, 2.0×</title><circle cx="423.0" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>weapon_time (Animation and sprites): UnrealPy 0.274 µs, Blueprint 1.5 µs per call, 5.5×</title><circle cx="514.9" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>sprite_view (Animation and sprites): UnrealPy 0.171 µs, Blueprint 0.955 µs per call, 5.6×</title><circle cx="516.8" cy="134.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>state_frame (Animation and sprites): UnrealPy 0.499 µs, Blueprint 2.96 µs per call, 5.9×</title><circle cx="522.3" cy="170.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>find_sprite_view (Animation and sprites): UnrealPy 45.6 µs, Blueprint 321 µs per call, 7.0×</title><circle cx="537.8" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>sprite_material (Animation and sprites): UnrealPy 0.123 µs, Blueprint 1.02 µs per call, 8.3×</title><circle cx="552.6" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>weapon_frame (Animation and sprites): UnrealPy 0.188 µs, Blueprint 2.07 µs per call, 11×</title><circle cx="578.0" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="589.0" y="156.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">weapon_frame 11×</text>
+<text x="28.0" y="167.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">7 functions, median 6.4×</text>
+<g><title>view_rotation (Animation and sprites): UnrealPy 0.219 µs, Blueprint 0.48 µs per call, 2.2×</title><circle cx="432.3" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>state_frame (Animation and sprites): UnrealPy 0.499 µs, Blueprint 2.36 µs per call, 4.7×</title><circle cx="501.7" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>sprite_view (Animation and sprites): UnrealPy 0.171 µs, Blueprint 1 µs per call, 5.9×</title><circle cx="521.3" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>find_sprite_view (Animation and sprites): UnrealPy 45.6 µs, Blueprint 291 µs per call, 6.4×</title><circle cx="529.0" cy="134.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>weapon_time (Animation and sprites): UnrealPy 0.274 µs, Blueprint 1.76 µs per call, 6.4×</title><circle cx="529.3" cy="161.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>sprite_material (Animation and sprites): UnrealPy 0.123 µs, Blueprint 1.08 µs per call, 8.8×</title><circle cx="557.8" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>weapon_frame (Animation and sprites): UnrealPy 0.188 µs, Blueprint 2.25 µs per call, 12×</title><circle cx="585.8" cy="152.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="596.8" y="156.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">weapon_frame 12×</text>
 <text x="28.0" y="196.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Scans over the map</text>
-<text x="28.0" y="213.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">6 functions, median 5.5×</text>
-<g><title>refresh_all (Scans over the map): UnrealPy 1.02e+03 µs, Blueprint 2.47e+03 µs per call, 2.4×</title><circle cx="441.3" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>squeeze (Scans over the map): UnrealPy 61.3 µs, Blueprint 223 µs per call, 3.6×</title><circle cx="478.0" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>use (Scans over the map): UnrealPy 93.7 µs, Blueprint 380 µs per call, 4.1×</title><circle cx="488.0" cy="189.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>specials_tick (Scans over the map): UnrealPy 6.53 µs, Blueprint 44.9 µs per call, 6.9×</title><circle cx="535.6" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>cross_lines (Scans over the map): UnrealPy 45.8 µs, Blueprint 338 µs per call, 7.4×</title><circle cx="542.0" cy="180.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>targets (Scans over the map): UnrealPy 4.49 µs, Blueprint 84.3 µs per call, 19×</title><circle cx="626.5" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="637.5" y="202.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">targets 19×</text>
-<text x="28.0" y="242.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Network and lit mode</text>
-<text x="28.0" y="259.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">5 functions, median 4.3×</text>
-<g><title>surface_normals (Network and lit mode): UnrealPy 716 µs, Blueprint 1.49e+03 µs per call, 2.1×</title><circle cx="427.5" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>sector_factor (Network and lit mode): UnrealPy 0.143 µs, Blueprint 0.611 µs per call, 4.3×</title><circle cx="492.6" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>hash_noise (Network and lit mode): UnrealPy 0.072 µs, Blueprint 0.312 µs per call, 4.3×</title><circle cx="493.9" cy="226.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>mover_values (Network and lit mode): UnrealPy 11.2 µs, Blueprint 76.3 µs per call, 6.8×</title><circle cx="535.2" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>intermission_stats (Network and lit mode): UnrealPy 9.63 µs, Blueprint 90.2 µs per call, 9.4×</title><circle cx="563.5" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="574.5" y="248.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">intermission_stats 9.4×</text>
-<text x="28.0" y="288.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Bare loops</text>
-<text x="28.0" y="305.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">3 functions, median 4.3×</text>
-<g><title>base_player (Bare loops): UnrealPy 0.164 µs, Blueprint 0.532 µs per call, 3.2×</title><circle cx="467.7" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>base_xy (Bare loops): UnrealPy 0.051 µs, Blueprint 0.218 µs per call, 4.3×</title><circle cx="492.7" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>empty (Bare loops): UnrealPy 0.029 µs, Blueprint 0.162 µs per call, 5.6×</title><circle cx="516.9" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="527.9" y="294.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">empty 5.6×</text>
+<text x="28.0" y="213.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">6 functions, median 4.5×</text>
+<g><title>refresh_all (Scans over the map): UnrealPy 1.02e+03 µs, Blueprint 2.42e+03 µs per call, 2.4×</title><circle cx="439.6" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>squeeze (Scans over the map): UnrealPy 61.3 µs, Blueprint 161 µs per call, 2.6×</title><circle cx="448.6" cy="189.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>use (Scans over the map): UnrealPy 93.7 µs, Blueprint 321 µs per call, 3.4×</title><circle cx="472.7" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>specials_tick (Scans over the map): UnrealPy 6.53 µs, Blueprint 36.8 µs per call, 5.6×</title><circle cx="517.8" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>cross_lines (Scans over the map): UnrealPy 45.8 µs, Blueprint 279 µs per call, 6.1×</title><circle cx="524.8" cy="180.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>targets (Scans over the map): UnrealPy 4.49 µs, Blueprint 33.6 µs per call, 7.5×</title><circle cx="543.3" cy="198.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="554.3" y="202.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">targets 7.5×</text>
+<text x="28.0" y="242.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Bare loops</text>
+<text x="28.0" y="259.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">3 functions, median 4.4×</text>
+<g><title>base_player (Bare loops): UnrealPy 0.164 µs, Blueprint 0.536 µs per call, 3.3×</title><circle cx="468.4" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>base_xy (Bare loops): UnrealPy 0.051 µs, Blueprint 0.225 µs per call, 4.4×</title><circle cx="495.5" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>empty (Bare loops): UnrealPy 0.029 µs, Blueprint 0.157 µs per call, 5.4×</title><circle cx="514.0" cy="244.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="525.0" y="248.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">empty 5.4×</text>
+<text x="28.0" y="288.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Network and lit mode</text>
+<text x="28.0" y="305.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">5 functions, median 4.2×</text>
+<g><title>surface_normals (Network and lit mode): UnrealPy 716 µs, Blueprint 1.31e+03 µs per call, 1.8×</title><circle cx="416.0" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>hash_noise (Network and lit mode): UnrealPy 0.072 µs, Blueprint 0.242 µs per call, 3.4×</title><circle cx="470.9" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>sector_factor (Network and lit mode): UnrealPy 0.143 µs, Blueprint 0.598 µs per call, 4.2×</title><circle cx="490.7" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>intermission_stats (Network and lit mode): UnrealPy 9.63 µs, Blueprint 52.5 µs per call, 5.4×</title><circle cx="514.6" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>mover_values (Network and lit mode): UnrealPy 11.2 µs, Blueprint 73 µs per call, 6.5×</title><circle cx="531.1" cy="290.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="542.1" y="294.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">mover_values 6.5×</text>
 <text x="28.0" y="334.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Menus, console, saves</text>
 <text x="28.0" y="351.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">7 functions, median 3.2×</text>
-<g><title>snapshot (Menus, console, saves): UnrealPy 1.58e+03 µs, Blueprint 887 µs per call, 0.56×</title><circle cx="309.2" cy="336.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>where_am_i (Menus, console, saves): UnrealPy 1.53 µs, Blueprint 2.05 µs per call, 1.3×</title><circle cx="387.4" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>current_ammo (Menus, console, saves): UnrealPy 0.422 µs, Blueprint 0.882 µs per call, 2.1×</title><circle cx="428.0" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>console_execute (Menus, console, saves): UnrealPy 1.05 µs, Blueprint 3.31 µs per call, 3.2×</title><circle cx="465.5" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>console_apply (Menus, console, saves): UnrealPy 0.971 µs, Blueprint 6.28 µs per call, 6.5×</title><circle cx="530.0" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>menu_rows (Menus, console, saves): UnrealPy 0.558 µs, Blueprint 3.66 µs per call, 6.6×</title><circle cx="531.3" cy="318.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>secret_total (Menus, console, saves): UnrealPy 6.86 µs, Blueprint 84.9 µs per call, 12×</title><circle cx="588.8" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="599.8" y="340.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">secret_total 12×</text>
-<text x="298.2" y="340.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">snapshot 0.56×</text>
+<g><title>snapshot (Menus, console, saves): UnrealPy 1.58e+03 µs, Blueprint 828 µs per call, 0.52×</title><circle cx="303.0" cy="336.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>where_am_i (Menus, console, saves): UnrealPy 1.53 µs, Blueprint 1.99 µs per call, 1.3×</title><circle cx="384.8" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>current_ammo (Menus, console, saves): UnrealPy 0.422 µs, Blueprint 0.925 µs per call, 2.2×</title><circle cx="432.3" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>console_execute (Menus, console, saves): UnrealPy 1.05 µs, Blueprint 3.35 µs per call, 3.2×</title><circle cx="466.6" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>console_apply (Menus, console, saves): UnrealPy 0.971 µs, Blueprint 6.39 µs per call, 6.6×</title><circle cx="531.6" cy="336.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>menu_rows (Menus, console, saves): UnrealPy 0.558 µs, Blueprint 3.71 µs per call, 6.7×</title><circle cx="532.7" cy="318.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>secret_total (Menus, console, saves): UnrealPy 6.86 µs, Blueprint 47.3 µs per call, 6.9×</title><circle cx="535.9" cy="354.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="546.9" y="340.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">secret_total 6.9×</text>
+<text x="292.0" y="340.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">snapshot 0.52×</text>
 <text x="28.0" y="380.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Level setup</text>
 <text x="28.0" y="397.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">4 functions, median 3.1×</text>
-<g><title>build (Level setup): UnrealPy 1.18e+06 µs, Blueprint 1.31e+06 µs per call, 1.1×</title><circle cx="370.4" cy="382.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>restart (Level setup): UnrealPy 9.79e+03 µs, Blueprint 1.69e+04 µs per call, 1.7×</title><circle cx="410.5" cy="382.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>build_portals (Level setup): UnrealPy 371 µs, Blueprint 1.64e+03 µs per call, 4.4×</title><circle cx="495.8" cy="382.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>plan_movers (Level setup): UnrealPy 1.63e+04 µs, Blueprint 8.04e+04 µs per call, 4.9×</title><circle cx="505.3" cy="373.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="516.3" y="386.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">plan_movers 4.9×</text>
+<g><title>build (Level setup): UnrealPy 1.18e+06 µs, Blueprint 1.38e+06 µs per call, 1.2×</title><circle cx="375.5" cy="382.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>restart (Level setup): UnrealPy 9.79e+03 µs, Blueprint 1.85e+04 µs per call, 1.9×</title><circle cx="418.6" cy="382.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>build_portals (Level setup): UnrealPy 371 µs, Blueprint 1.61e+03 µs per call, 4.3×</title><circle cx="494.2" cy="382.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>plan_movers (Level setup): UnrealPy 1.63e+04 µs, Blueprint 7.35e+04 µs per call, 4.5×</title><circle cx="497.3" cy="364.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="508.3" y="386.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">plan_movers 4.5×</text>
 <text x="28.0" y="426.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Level queries</text>
-<text x="28.0" y="443.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">7 functions, median 2.4×</text>
-<g><title>ceiling (Level queries): UnrealPy 0.138 µs, Blueprint 0.255 µs per call, 1.8×</title><circle cx="416.8" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>floor (Level queries): UnrealPy 0.335 µs, Blueprint 0.709 µs per call, 2.1×</title><circle cx="429.1" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>sector_floor (Level queries): UnrealPy 0.108 µs, Blueprint 0.237 µs per call, 2.2×</title><circle cx="432.4" cy="410.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>sector_at (Level queries): UnrealPy 0.167 µs, Blueprint 0.397 µs per call, 2.4×</title><circle cx="439.6" cy="437.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>locate_sector (Level queries): UnrealPy 1.61 µs, Blueprint 4.22 µs per call, 2.6×</title><circle cx="448.4" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>segments_cross (Level queries): UnrealPy 0.509 µs, Blueprint 2.1 µs per call, 4.1×</title><circle cx="489.5" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>neighbours (Level queries): UnrealPy 84.4 µs, Blueprint 387 µs per call, 4.6×</title><circle cx="499.1" cy="419.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="510.1" y="432.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">neighbours 4.6×</text>
+<text x="28.0" y="443.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">7 functions, median 2.3×</text>
+<g><title>ceiling (Level queries): UnrealPy 0.138 µs, Blueprint 0.254 µs per call, 1.8×</title><circle cx="416.5" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>floor (Level queries): UnrealPy 0.335 µs, Blueprint 0.652 µs per call, 1.9×</title><circle cx="421.5" cy="410.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>sector_floor (Level queries): UnrealPy 0.108 µs, Blueprint 0.226 µs per call, 2.1×</title><circle cx="428.1" cy="437.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>sector_at (Level queries): UnrealPy 0.167 µs, Blueprint 0.382 µs per call, 2.3×</title><circle cx="436.1" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>locate_sector (Level queries): UnrealPy 1.61 µs, Blueprint 4.17 µs per call, 2.6×</title><circle cx="447.5" cy="419.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>segments_cross (Level queries): UnrealPy 0.509 µs, Blueprint 1.55 µs per call, 3.0×</title><circle cx="461.9" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>neighbours (Level queries): UnrealPy 84.4 µs, Blueprint 354 µs per call, 4.2×</title><circle cx="491.0" cy="428.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="502.0" y="432.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">neighbours 4.2×</text>
 <text x="28.0" y="472.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Monster AI</text>
-<text x="28.0" y="489.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">11 functions, median 1.4×</text>
-<g><title>sees (Monster AI): UnrealPy 3.27 µs, Blueprint 2.88 µs per call, 0.88×</title><circle cx="349.9" cy="474.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>look (Monster AI): UnrealPy 4.67 µs, Blueprint 4.27 µs per call, 0.92×</title><circle cx="353.3" cy="456.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>closest_player (Monster AI): UnrealPy 2.18 µs, Blueprint 2.07 µs per call, 0.95×</title><circle cx="356.5" cy="492.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>think (Monster AI): UnrealPy 8.51 µs, Blueprint 8.29 µs per call, 0.97×</title><circle cx="358.9" cy="492.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>tick_asleep (Monster AI): UnrealPy 8 µs, Blueprint 9.85 µs per call, 1.2×</title><circle cx="380.2" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>tick_awake (Monster AI): UnrealPy 15.3 µs, Blueprint 20.8 µs per call, 1.4×</title><circle cx="388.8" cy="465.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>in_reach (Monster AI): UnrealPy 1.19 µs, Blueprint 1.65 µs per call, 1.4×</title><circle cx="390.3" cy="483.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>portal_open (Monster AI): UnrealPy 0.579 µs, Blueprint 0.955 µs per call, 1.6×</title><circle cx="406.6" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>noise_alert (Monster AI): UnrealPy 216 µs, Blueprint 437 µs per call, 2.0×</title><circle cx="425.0" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>route (Monster AI): UnrealPy 0.694 µs, Blueprint 1.78 µs per call, 2.6×</title><circle cx="446.3" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>search_portals (Monster AI): UnrealPy 46.4 µs, Blueprint 146 µs per call, 3.1×</title><circle cx="464.8" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="475.8" y="478.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">search_portals 3.1×</text>
-<text x="338.9" y="478.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">sees 0.88×</text>
+<text x="28.0" y="489.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">11 functions, median 1.3×</text>
+<g><title>sees (Monster AI): UnrealPy 3.27 µs, Blueprint 2.83 µs per call, 0.86×</title><circle cx="348.2" cy="474.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>look (Monster AI): UnrealPy 4.67 µs, Blueprint 4.14 µs per call, 0.89×</title><circle cx="350.5" cy="456.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>closest_player (Monster AI): UnrealPy 2.18 µs, Blueprint 2.03 µs per call, 0.93×</title><circle cx="354.8" cy="492.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>think (Monster AI): UnrealPy 8.51 µs, Blueprint 8.42 µs per call, 0.99×</title><circle cx="360.3" cy="474.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>tick_asleep (Monster AI): UnrealPy 8 µs, Blueprint 9.67 µs per call, 1.2×</title><circle cx="378.5" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>in_reach (Monster AI): UnrealPy 1.19 µs, Blueprint 1.55 µs per call, 1.3×</title><circle cx="385.0" cy="456.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>tick_awake (Monster AI): UnrealPy 15.3 µs, Blueprint 20.1 µs per call, 1.3×</title><circle cx="385.6" cy="492.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>portal_open (Monster AI): UnrealPy 0.579 µs, Blueprint 0.975 µs per call, 1.7×</title><circle cx="408.4" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>noise_alert (Monster AI): UnrealPy 216 µs, Blueprint 438 µs per call, 2.0×</title><circle cx="425.1" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>route (Monster AI): UnrealPy 0.694 µs, Blueprint 1.6 µs per call, 2.3×</title><circle cx="436.9" cy="465.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>search_portals (Monster AI): UnrealPy 46.4 µs, Blueprint 143 µs per call, 3.1×</title><circle cx="462.8" cy="474.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="473.8" y="478.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">search_portals 3.1×</text>
+<text x="337.2" y="478.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">sees 0.86×</text>
 <text x="28.0" y="518.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Calls into the engine</text>
 <text x="28.0" y="535.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">6 functions, median 1.2×</text>
-<g><title>aim_direction (Calls into the engine): UnrealPy 84.3 µs, Blueprint 76.2 µs per call, 0.90×</title><circle cx="352.2" cy="520.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>refresh_door (Calls into the engine): UnrealPy 2.27e+03 µs, Blueprint 2.29e+03 µs per call, 1.0×</title><circle cx="362.4" cy="511.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>ray (Calls into the engine): UnrealPy 2.73 µs, Blueprint 3.23 µs per call, 1.2×</title><circle cx="376.7" cy="520.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>show_sprite (Calls into the engine): UnrealPy 1.86 µs, Blueprint 2.3 µs per call, 1.2×</title><circle cx="380.4" cy="502.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>tick_materials (Calls into the engine): UnrealPy 3.9 µs, Blueprint 8.08 µs per call, 2.1×</title><circle cx="427.2" cy="520.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>blast (Calls into the engine): UnrealPy 99 µs, Blueprint 227 µs per call, 2.3×</title><circle cx="436.2" cy="511.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="447.2" y="524.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">blast 2.3×</text>
-<text x="341.2" y="524.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">aim_direction 0.90×</text>
+<g><title>aim_direction (Calls into the engine): UnrealPy 84.3 µs, Blueprint 65.7 µs per call, 0.78×</title><circle cx="338.8" cy="520.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>refresh_door (Calls into the engine): UnrealPy 2.27e+03 µs, Blueprint 2.41e+03 µs per call, 1.1×</title><circle cx="366.8" cy="520.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>ray (Calls into the engine): UnrealPy 2.73 µs, Blueprint 3.14 µs per call, 1.2×</title><circle cx="374.1" cy="502.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>show_sprite (Calls into the engine): UnrealPy 1.86 µs, Blueprint 2.34 µs per call, 1.3×</title><circle cx="381.9" cy="520.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>blast (Calls into the engine): UnrealPy 99 µs, Blueprint 190 µs per call, 1.9×</title><circle cx="420.3" cy="520.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>tick_materials (Calls into the engine): UnrealPy 3.9 µs, Blueprint 8.06 µs per call, 2.1×</title><circle cx="427.0" cy="502.0" r="5.0" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="438.0" y="524.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">tick_materials 2.1×</text>
+<text x="327.8" y="524.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">aim_direction 0.78×</text>
 <text x="28.0" y="564.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Player state</text>
-<text x="28.0" y="581.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">2 functions, median 0.55×</text>
-<g><title>hurt (Player state): UnrealPy 6.69 µs, Blueprint 3.28 µs per call, 0.49×</title><circle cx="296.9" cy="566.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<g><title>pickup (Player state): UnrealPy 9.36 µs, Blueprint 5.77 µs per call, 0.62×</title><circle cx="317.6" cy="566.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
-<text x="328.6" y="570.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">pickup 0.62×</text>
-<text x="285.9" y="570.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">hurt 0.49×</text>
+<text x="28.0" y="581.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">2 functions, median 0.56×</text>
+<g><title>hurt (Player state): UnrealPy 6.69 µs, Blueprint 3.36 µs per call, 0.50×</title><circle cx="299.1" cy="566.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<g><title>pickup (Player state): UnrealPy 9.36 µs, Blueprint 5.78 µs per call, 0.62×</title><circle cx="317.7" cy="566.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
+<text x="328.7" y="570.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">pickup 0.62×</text>
+<text x="288.1" y="570.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">hurt 0.50×</text>
 <text x="28.0" y="660.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Shipping Win64 builds of both games. 13th Gen Intel Core i7-13650HX, Unreal Engine 5.9.</text>
 </svg>
