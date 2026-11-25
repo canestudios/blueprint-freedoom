@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="336" viewBox="0 0 800 336" role="img" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="354" viewBox="0 0 800 354" role="img" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
 <title>UnrealPy runs the game&#x27;s logic 1.7× faster than Blueprints</title>
 <desc>UnrealPy Native: 0.67 ms per frame; UnrealPy: 0.85 ms per frame; Blueprints: 1.44 ms per frame</desc>
-<rect x="0.5" y="0.5" width="799" height="335" rx="12" fill="#1a1a19" stroke="rgba(255,255,255,0.10)"/>
+<rect x="0.5" y="0.5" width="799" height="353" rx="12" fill="#1a1a19" stroke="rgba(255,255,255,0.10)"/>
 <text x="28.0" y="44.0" font-size="19" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy runs the game&#x27;s logic 1.7× faster than Blueprints</text>
 <text x="28.0" y="68.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">One frame of game logic with 29 monsters hunting, in milliseconds: shorter is faster.</text>
 <text x="28.0" y="88.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">Shipping builds of both games; the same functions on every side, ending in the same state.</text>
@@ -40,5 +40,6 @@
 </g>
 <text x="586.9" y="241.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">1.44 ms</text>
 <text x="652.9" y="241.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.7× slower</text>
-<text x="28.0" y="316.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Freedoom E1M1, 300 frames at a fixed 30 fps, median of 5 runs; ratios against UnrealPy&#x27;s defaults. One machine, UE 5.9.</text>
+<text x="28.0" y="316.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Freedoom E1M1, 300 frames at a fixed 30 fps, median of 5 runs; ratios against UnrealPy&#x27;s defaults.</text>
+<text x="28.0" y="334.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">13th Gen Intel Core i7-13650HX, Unreal Engine 5.9.</text>
 </svg>

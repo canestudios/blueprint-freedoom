@@ -27,14 +27,16 @@ from __future__ import annotations
 
 import datetime
 import json
-import platform
+import re
 import statistics
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "Saved" / "bench"
+MEMORY_TYPES = {26: "DDR4", 34: "DDR5"}  # Win32_PhysicalMemory.SMBIOSMemoryType
 PARTS = ("game mode tick", "monster ticks", "other actors' ticks", "marine tick")
 RESULT_FIELDS = ("kills", "monsters awake", "dead", "monster health", "objects", "generator state",
                  "monster positions", "game clock")
@@ -80,6 +82,34 @@ EARLIER = [
     Side("Blueprints, Development package", "blueprint-cooked.json",
          "the Blueprints cooked and packaged in Development (`bench/run_cooked.py`)."),
 ]
+
+
+def plain(name: str) -> str:
+    """A hardware name without its (R) and (TM) marks."""
+    return " ".join(re.sub(r"\((R|TM)\)", "", name).split())
+
+
+def machine() -> str:
+    """The CPU and RAM of this machine, the one that takes the timings (Windows). No GPU takes part: the runs
+    draw nothing (`-nullrhi`)."""
+    query = (
+        "$c = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, NumberOfCores, NumberOfLogicalProcessors; "
+        "$m = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity, ConfiguredClockSpeed, SMBIOSMemoryType); "
+        "@{cpu = $c; memory = $m} | ConvertTo-Json -Depth 3 -Compress"
+    )
+    try:
+        found = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", query], check=True,
+                                          capture_output=True, text=True).stdout)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        return "unknown"
+    cpu = found["cpu"]
+    name = plain(cpu["Name"])
+    memory = found["memory"]
+    gigabytes = round(sum(int(stick["Capacity"]) for stick in memory) / 2**30)
+    kind = MEMORY_TYPES.get(memory[0]["SMBIOSMemoryType"], "")
+    speed = memory[0]["ConfiguredClockSpeed"]
+    ram = f"{gigabytes} GB {kind}-{speed}" if kind else f"{gigabytes} GB at {speed} MT/s"
+    return f"{name} ({cpu['NumberOfCores']} cores, {cpu['NumberOfLogicalProcessors']} threads), {ram} RAM"
 
 
 def load(sides: list[Side]) -> list[Side]:
@@ -263,8 +293,9 @@ def main(argv: list[str]) -> int:
         "",
         "## Conditions",
         "",
-        f"- Engine {first.get('_engine', '?')}, the launcher build, on one machine ({platform.processor() or '?'}, "
-        f"{platform.platform()}), without a renderer (`-nullrhi`), the engine stepping by a fixed 1/30 s "
+        f"- Machine: {machine()}.",
+        f"- Engine {first.get('_engine', '?')}, the launcher build, on that one machine, without a renderer "
+        "(`-nullrhi`), the engine stepping by a fixed 1/30 s "
         "(`-UseFixedTimeStep`, and `-FPS=30` outside Shipping: a Shipping game takes no -FPS, so its fixed step stays the engine's 1/30 s). Every side runs alone on an otherwise idle machine.",
     ]
     for side in sides:

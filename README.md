@@ -27,7 +27,9 @@ in unrealpy-freedoom and brought over (below).
 Both games run the same functions on the same inputs, and every result matches (the benchmark fails
 otherwise). Every side is a Shipping build: the Python game packaged with UnrealPy's defaults (its modules as
 bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged.
-UnrealPy is cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. What the numbers say:
+UnrealPy is cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. Measured on a laptop with a
+13th Gen Intel Core i7-13650HX (14 cores, 20 threads) and 64 GB of DDR5-4800 RAM; nothing is drawn, so no GPU
+takes part. What the numbers say:
 
 - **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.85 ms in
   UnrealPy and 1.44 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,

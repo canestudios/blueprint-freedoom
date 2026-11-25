@@ -118,5 +118,5 @@
 <g><title>pickup (Player state): UnrealPy 9.36 µs, Blueprint 6.17 µs per call, 0.66×</title><circle cx="323.6" cy="566.0" r="5.0" fill="#898781" stroke="#1a1a19" stroke-width="2"/></g>
 <text x="334.6" y="570.0" font-size="12" fill="#c3c2b7" text-anchor="start" font-weight="400">pickup 0.66×</text>
 <text x="286.2" y="570.0" font-size="12" fill="#c3c2b7" text-anchor="end" font-weight="400">hurt 0.49×</text>
-<text x="28.0" y="660.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Shipping Win64 builds of both games, one machine, Unreal Engine 5.9.</text>
+<text x="28.0" y="660.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Shipping Win64 builds of both games. 13th Gen Intel Core i7-13650HX, Unreal Engine 5.9.</text>
 </svg>

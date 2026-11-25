@@ -64,5 +64,5 @@
 </g>
 <text x="293.6" y="440.0" font-size="13" fill="#52514e" text-anchor="start" font-weight="400">1.2×</text>
 <text x="446.0" y="492.0" font-size="12" fill="#898781" text-anchor="middle" font-weight="400">UnrealPy time ÷ UnrealPy Native time (1× is no gain)</text>
-<text x="28.0" y="518.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Shipping Win64 builds, one machine, Unreal Engine 5.9.</text>
+<text x="28.0" y="518.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Shipping Win64 builds. 13th Gen Intel Core i7-13650HX, Unreal Engine 5.9.</text>
 </svg>
