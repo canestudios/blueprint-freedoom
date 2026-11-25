@@ -11,17 +11,17 @@ in unrealpy-freedoom and brought over (below).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/frame-dark.svg">
-  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.70 ms (1.3 times faster than UnrealPy), UnrealPy 0.91 ms, Blueprints 1.39 ms (1.5 times slower).">
+  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.71 ms (1.3 times faster than UnrealPy), UnrealPy 0.94 ms, Blueprints 1.44 ms (1.5 times slower).">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/functions-dark.svg">
-  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 49 of the 58 functions, 53 with Native modules. Blueprint time over UnrealPy time, median per kind of work: scans over the map 8.2 times, animation and sprites 7.2, bare loops 5.3, network and lit mode 4.5, level setup 3.3, menus, console and saves 3.3, level queries 3.1, monster AI 1.2, calls into the engine 1.1, player state 0.58.">
+  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 49 of the 58 functions, 51 with Native modules. Blueprint time over UnrealPy time, median per kind of work: scans over the map 8.1 times, animation and sprites 7.0, bare loops 5.3, network and lit mode 4.7, level setup 3.3, level queries 3.2, menus, console and saves 3.2, monster AI 1.2, calls into the engine 1.2, player state 0.54.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/native-dark.svg">
-  <img src="docs/bench/native-light.svg" width="800" alt="Native modules make the same Python 1.3 times faster on a whole frame. Median gain per kind of work: animation and sprites 1.9 times, network and lit mode 1.7, bare loops 1.6, menus, console and saves 1.5, level queries 1.5, monster AI 1.3, level setup 1.3, scans over the map 1.3, calls into the engine 1.2, player state 1.2.">
+  <img src="docs/bench/native-light.svg" width="800" alt="Native modules make the same Python 1.3 times faster on a whole frame. Median gain per kind of work: animation and sprites 2.0 times, network and lit mode 1.8, bare loops 1.5, menus, console and saves 1.4, monster AI 1.4, level queries 1.3, scans over the map 1.3, level setup 1.2, player state 1.2, calls into the engine 1.2.">
 </picture>
 
 Both games run the same functions on the same inputs, and every result matches (the benchmark fails
@@ -29,30 +29,30 @@ otherwise). Every side is a Shipping build: the Python game packaged with Unreal
 bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged.
 What the numbers say:
 
-- **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.91 ms in
-  UnrealPy and 1.39 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
+- **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.94 ms in
+  UnrealPy and 1.44 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
   pathfinding, string work, plain loops) takes 2× to 19× longer as Blueprints: `targets` 19×,
-  `find_sprite_view` 17×, `secret_total` 12×, `state_frame` 7.2×, `route` 2.9×.
+  `find_sprite_view` 16×, `secret_total` 12×, `state_frame` 6.6×, `route` 2.8×.
 - **Native Modules make the same Python faster again, unchanged.** Compiled with Cython, the frame takes
-  0.70 ms, half the Blueprints' time, and UnrealPy wins 53 of the 58 functions. Pure Python gains most
-  (`state_frame` 2.5×, `targets` 2.0×), code that calls the engine least (`ray` 1.07×).
+  0.71 ms, half the Blueprints' time, and UnrealPy wins 51 of the 58 functions. Pure Python gains most
+  (`state_frame` 2.7×, `targets` 2.1×), code that calls the engine least (`ray` 1.05×).
 - **Cython's annotation typing does not speed it up.** With every module UnrealPy can compile compiled with
   annotation typing (**Native Annotation Typing**: the game's modules, UnrealPy's `ue` package,
-  `typing_extensions`), the frame takes the same time within 3% (0.70 ms against 0.69 ms untyped) and the median
-  function is 1% slower. Functions that take numbers but work on the map's Python lists and dicts get slower, up
-  to 1.8× (`sector_at`): a typed number becomes a C double, and turns back into a new Python object wherever it
-  meets one. [Report](bench/results/2026-11-24-annotation-typing.md).
+  `typing_extensions`), the frame takes the same time within 2% (0.73 ms against 0.71 ms untyped) and the median
+  function is 0.5% slower. Functions that take numbers but work on the map's Python lists and dicts get slower,
+  up to 1.7× (`sector_at`): a typed number becomes a C double, and turns back into a new Python object wherever
+  it meets one. First measured in the [annotation typing report](bench/results/2026-11-24-annotation-typing.md).
 - **Engine work costs about the same.** Where the time goes into the engine, both sides call the same C++:
-  `ray` 1.1×, `refresh_door` 1.0×, the level's `build` 1.1×. Monster AI, which traces lines to the marine,
-  is close: `sees` 0.80× and `look` 0.86× favour the Blueprints, `tick_awake` 1.3× UnrealPy.
+  `ray` 1.2×, `refresh_door` 1.0×, the level's `build` 1.1×. Monster AI, which traces lines to the marine,
+  is close: `sees` 0.85× and `look` 0.84× favour the Blueprints, `tick_awake` 1.3× UnrealPy.
 - **Blueprints win at reading and writing engine objects field by field.** Each property of an engine object
   that Python touches is a trip through UnrealPy's binding; a Blueprint reads it in place. `pickup` and `hurt`,
-  which set several replicated fields of the player state, run 1.5× and 2.0× as fast as Blueprints (1.2× and
-  1.8× against Native). A save's `snapshot` runs 2.2× as fast as a Blueprint as in bytecode Python, because
-  the Python game builds a JSON-ready dict where the port fills a SaveGame object; compiled, Python is ahead
-  again (1.25×).
+  which set several replicated fields of the player state, run 1.6× and 2.2× as fast as Blueprints (1.3× and
+  1.9× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 2.0× as
+  fast as a Blueprint than in bytecode Python (1.5× against Native): Python builds each of the save's structs
+  (one per thing, door and floor) and hands them to the binding, where the port writes the fields in place.
 
-The [full report](bench/results/2026-11-24-shipping.md) has every function's times on every side;
+The [full report](bench/results/2026-11-25-shipping.md) has every function's times on every side;
 [Benchmark](#benchmark) explains how they are taken.
 
 ## Status
@@ -125,14 +125,12 @@ Where Blueprints cannot follow Python, the port does the nearest thing:
 - **No file or JSON reading**: maps are baked into `MapData` assets by `tools/bake.py`.
 - **Python built-ins** written in C (`heapq`) are Blueprint functions here (`pylib`): those rows of the
   benchmark compare Blueprint against C.
-- **No file writing either**: the Python game writes a save as JSON (`<data set>/saves/slot-<n>.json`). A Blueprint
-  cannot write a file without a plugin, and the JSON plugin would keep the project from packaging without C++, so
-  a save here is an engine `SaveGame` object (`DoomSave`) that `SaveGameToSlot` keeps in
-  `Saved/SaveGames/<data set>-slot-<n>.sav`, in the engine's binary format. The slots (0 the autosave at level
-  start, 1-5 the menu's, 5 the quick save), the content (the same fields, `snapshot` in `campaign.py`) and the
-  refusal of a save made for other game data (`source_sha256`), another map or skill are the Python game's; the
-  files are not interchangeable. Python's `finite` and `tuples` (infinite floats and tuples through JSON) have
-  nothing to do here.
+- **Saves are the engine's on both sides**: a save is a `SaveGame` object (`DoomSave`) that `SaveGameToSlot` keeps
+  in `Saved/SaveGames/<data set>-slot-<n>.sav`, as in the Python game (`savegame.py`). The slots (0 the autosave
+  at level start, 1-5 the menu's, 5 the quick save), the content (the same fields, `snapshot` in `campaign.py`)
+  and the refusal of a save made for other game data (`source_sha256`), another map or skill are the same. The
+  Python game keeps its dicts as lists of structs (UnrealPy properties have no maps) and the `random` module's
+  625-word state; this one keeps maps and its generator's single number, so the files are not interchangeable.
 - **Keys are literals**: Python makes an input key from its name at run time; a Blueprint cannot (its Make Key
   node takes nothing), so the key maps (`common.KEYS`, `console.CHAR_KEYS`) are written out key by key.
 - **The engine's debug keys**: the Python game's own `PlayerInput` class clears the engine's F1, F5 and F9 debug
@@ -415,7 +413,7 @@ The cooked Blueprints run 1.3x to 20x faster than the same Blueprints in the edi
 function; the gap is smallest where the time goes to the engine (mesh building, line traces) and largest on the
 bare loops (`empty` 20x, `base_player` 12x). Below 1x, the cooked Blueprint is faster than the Python game: line
 traces (`sees`), mesh sections (`refresh_door`), the player state (`pickup`, `hurt`) and a save's `snapshot`
-(0.7x: the port copies fields into structs of a SaveGame object, Python builds a dict and makes it fit JSON).
+(0.7x: the port copied fields into structs of a SaveGame object, Python built a dict and made it fit JSON).
 Among the menus, the console and the saves, string work (the menu's rows, the console's line and its cheats)
 runs 21x to 36x slower than Python in the editor and 5.6x to 9.8x cooked; a scan over every sector
 (`secret_total`) 106x and 22x.

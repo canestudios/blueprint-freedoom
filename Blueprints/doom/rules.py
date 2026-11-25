@@ -283,10 +283,9 @@ def skill_flag(skill: int) -> int:
     return 1 if skill <= 2 else 2 if skill == 3 else 4
 
 
-# Saves. Python writes a slot as JSON to <save_root>/saves/slot-<n>.json and raises when something is wrong; a
-# Blueprint can write no file of its own (the JSON plugin would keep the project from packaging without C++), so a
-# slot is an engine SaveGame object (data.DoomSave) that the engine stores in Saved/SaveGames, and these functions
-# return what went wrong as text ("" when nothing did) where Python raises.
+# Saves. A slot is an engine SaveGame object (data.DoomSave) that the engine stores in Saved/SaveGames, as in the
+# Python game (savegame.py). Python's functions raise when something is wrong; these return what went wrong as text
+# ("" when nothing did).
 
 
 def save_path(folder: str, slot: int) -> str:
@@ -297,8 +296,7 @@ def save_path(folder: str, slot: int) -> str:
 
 
 def write_save(folder: str, slot: int, state: DoomSave) -> str:
-    """Store a snapshot in a slot. Python writes a temporary file and renames it over the slot's; the engine
-    writes the slot's file in place."""
+    """Store a snapshot in a slot (the engine writes the slot's file)."""
     path = save_path(folder, slot)
     if not path:
         return "Invalid save slot"

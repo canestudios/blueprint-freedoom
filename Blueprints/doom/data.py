@@ -534,8 +534,9 @@ class SavedThing(Struct):
 
 
 class DoomSave(SaveGame):
-    """A saved game: what the Python game writes to a slot's JSON file, in an engine SaveGame object, which
-    `SaveGameToSlot` stores in the engine's own binary format (Saved/SaveGames/<slot>.sav)."""
+    """A saved game, an engine SaveGame object that `SaveGameToSlot` stores in Saved/SaveGames/<slot>.sav, as the
+    Python game's DoomSave (savegame.py). Python's keeps its dicts as lists of structs (UnrealPy properties have no
+    maps) and the random module's 625-word state; this one keeps maps and the generator's single number."""
 
     version: int
     source_sha256: str

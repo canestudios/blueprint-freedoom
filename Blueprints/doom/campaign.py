@@ -325,9 +325,9 @@ def intermission_stats(mode: LevelRuntime) -> IntermissionStats:
 
 
 # -- saves -----------------------------------------------------------------------------------------------------
-# Python's `finite` (None for an infinite float, no `actor` in a dict) and `tuples` (lists back into tuples) make
-# the state fit JSON and come back from it; a SaveGame keeps floats and arrays as they are and the state structs
-# hold no actor, so they have nothing to do here.
+# Both games fill an engine SaveGame. Python's (savegame.DoomSave) keeps its dicts as lists of structs that carry
+# their key, as UnrealPy properties have no maps, and the random module's 625-word state; this one keeps maps
+# and its generator's single number.
 
 
 def thing_id(obj: Actor) -> int:
@@ -682,7 +682,8 @@ def load_game(mode: DoomHangarMode, slot: int) -> bool:
 
 
 def slot_label(slot: int) -> str:
-    """A save slot's row of the menu: its map, skill and time (Python reads the slot's JSON file)."""
+    """A save slot's row of the menu: its map, skill and time (Python's reads the slot once, until it is written
+    again)."""
     path = save_path(dataset.save_root(), slot)
     if not path or not GameplayStatics.DoesSaveGameExist(path, 0):
         return f"{slot}: EMPTY"

@@ -21,9 +21,8 @@ def manifest() -> ManifestData:
 
 
 def save_root() -> str:
-    """Where the saves of this data set go. Python's is the data set's extraction folder, which holds
-    saves/slot-<n>.json; the engine keeps every SaveGame slot in Saved/SaveGames, so here it is a name that the
-    data set's slot names start with: its content folder's ("FreedoomLocal")."""
+    """What the names of this data set's save slots start with: its content folder's ("FreedoomLocal"), as in the
+    Python game (savegame.SLOT_PREFIX). The engine keeps every slot in Saved/SaveGames."""
     manifest()
     return CONTENT[6:]
 

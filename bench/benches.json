@@ -99,7 +99,7 @@
     {"name": "where_am_i", "count": 5000, "base": "empty", "group": "Menus, console and saves",
      "note": "IDMYPOS: the marine's position and angle, three numbers formatted with no decimals (Python's format, the port's number-to-text conversion)"},
     {"name": "snapshot", "count": 20, "base": "", "group": "Menus, console and saves",
-     "note": "the state a save holds: every object, the player, the doors, movers and ceilings. Python builds a dict and makes it fit JSON (`finite`, the generator's state included); the port fills a SaveGame object"},
+     "note": "the state a save holds: every object, the player, the doors, movers and ceilings, filled into an engine SaveGame object on both sides (Python's DoomSave of `savegame.py` keeps its dicts as lists of structs and the `random` module's 625-word state; the port's DoomSave keeps maps and its generator's single number)"},
     {"name": "mover_values", "count": 5000, "base": "empty", "group": "Network game and lit mode",
      "note": "the server's mirror of every door, floor and ceiling for the replicated game state (`publish` sends it when it changed): the moving sectors in the order both machines derive from the map"},
     {"name": "intermission_stats", "count": 5000, "base": "empty", "group": "Network game and lit mode",

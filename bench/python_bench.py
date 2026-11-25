@@ -708,7 +708,7 @@ def bench_snapshot(mode: Any, count: int) -> tuple[float, float]:
     started = clock()
     for i in range(count):
         state = campaign.snapshot(mode)
-        total += len(state["objects"]) + 1000 * len(state["doors"]) + 1000000 * len(state["movers"])
+        total += len(state.objects) + 1000 * len(state.doors) + 1000000 * len(state.movers)
     return clock() - started, total
 
 
