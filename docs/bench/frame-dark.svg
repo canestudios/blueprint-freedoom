@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="336" viewBox="0 0 800 336" role="img" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-<title>UnrealPy runs the game&#x27;s logic 1.5× faster than Blueprints</title>
-<desc>UnrealPy Native: 0.71 ms per frame; UnrealPy: 0.94 ms per frame; Blueprints: 1.44 ms per frame</desc>
+<title>UnrealPy runs the game&#x27;s logic 1.7× faster than Blueprints</title>
+<desc>UnrealPy Native: 0.67 ms per frame; UnrealPy: 0.85 ms per frame; Blueprints: 1.44 ms per frame</desc>
 <rect x="0.5" y="0.5" width="799" height="335" rx="12" fill="#1a1a19" stroke="rgba(255,255,255,0.10)"/>
-<text x="28.0" y="44.0" font-size="19" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy runs the game&#x27;s logic 1.5× faster than Blueprints</text>
+<text x="28.0" y="44.0" font-size="19" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy runs the game&#x27;s logic 1.7× faster than Blueprints</text>
 <text x="28.0" y="68.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">One frame of game logic with 29 monsters hunting, in milliseconds: shorter is faster.</text>
 <text x="28.0" y="88.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">Shipping builds of both games; the same functions on every side, ending in the same state.</text>
 <line x1="250.0" y1="112" x2="250.0" y2="268" stroke="#2c2c2a"/>
@@ -22,23 +22,23 @@
 <line x1="250" y1="112" x2="250" y2="268" stroke="#383835"/>
 <text x="28.0" y="131.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy Native</text>
 <text x="28.0" y="149.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">game modules compiled with Cython</text>
-<g><title>UnrealPy Native: 0.712 ms per frame</title>
-<path d="M250.0,120.0 H407.4 Q411.4,120.0 411.4,124.0 V140.0 Q411.4,144.0 407.4,144.0 H250.0 Z" fill="#3987e5"/>
+<g><title>UnrealPy Native: 0.666 ms per frame</title>
+<path d="M250.0,120.0 H397.0 Q401.0,120.0 401.0,124.0 V140.0 Q401.0,144.0 397.0,144.0 H250.0 Z" fill="#3987e5"/>
 </g>
-<text x="421.4" y="137.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">0.71 ms</text>
-<text x="487.4" y="137.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.3× faster</text>
+<text x="411.0" y="137.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">0.67 ms</text>
+<text x="477.0" y="137.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.3× faster</text>
 <text x="28.0" y="183.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">UnrealPy</text>
 <text x="28.0" y="201.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">game modules as bytecode (the default)</text>
-<g><title>UnrealPy: 0.941 ms per frame</title>
-<path d="M250.0,172.0 H459.3 Q463.3,172.0 463.3,176.0 V192.0 Q463.3,196.0 459.3,196.0 H250.0 Z" fill="#184f95"/>
+<g><title>UnrealPy: 0.854 ms per frame</title>
+<path d="M250.0,172.0 H439.6 Q443.6,172.0 443.6,176.0 V192.0 Q443.6,196.0 439.6,196.0 H250.0 Z" fill="#184f95"/>
 </g>
-<text x="473.3" y="189.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">0.94 ms</text>
+<text x="453.6" y="189.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">0.85 ms</text>
 <text x="28.0" y="235.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">Blueprints</text>
 <text x="28.0" y="253.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">the same game in Blueprints</text>
 <g><title>Blueprints: 1.442 ms per frame</title>
 <path d="M250.0,224.0 H572.9 Q576.9,224.0 576.9,228.0 V244.0 Q576.9,248.0 572.9,248.0 H250.0 Z" fill="#898781"/>
 </g>
 <text x="586.9" y="241.0" font-size="15" fill="#f0efec" text-anchor="start" font-weight="600">1.44 ms</text>
-<text x="652.9" y="241.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.5× slower</text>
+<text x="652.9" y="241.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.7× slower</text>
 <text x="28.0" y="316.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Freedoom E1M1, 300 frames at a fixed 30 fps, median of 5 runs; ratios against UnrealPy&#x27;s defaults. One machine, UE 5.9.</text>
 </svg>

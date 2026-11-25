@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="538" viewBox="0 0 800 538" role="img" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
 <title>Native modules make the same Python 1.3× faster on a whole frame</title>
-<desc>Animation and sprites: 1.96×; Network and lit mode: 1.77×; Bare loops: 1.53×; Menus, console, saves: 1.40×; Monster AI: 1.38×; Level queries: 1.35×; Scans over the map: 1.27×; Level setup: 1.24×; Player state: 1.19×; Calls into the engine: 1.18×</desc>
+<desc>Animation and sprites: 2.09×; Network and lit mode: 1.74×; Bare loops: 1.55×; Monster AI: 1.46×; Level queries: 1.44×; Menus, console, saves: 1.36×; Scans over the map: 1.35×; Level setup: 1.30×; Player state: 1.19×; Calls into the engine: 1.18×</desc>
 <rect x="0.5" y="0.5" width="799" height="537" rx="12" fill="#1a1a19" stroke="rgba(255,255,255,0.10)"/>
 <text x="28.0" y="44.0" font-size="19" fill="#f0efec" text-anchor="start" font-weight="600">Native modules make the same Python 1.3× faster on a whole frame</text>
 <text x="28.0" y="68.0" font-size="14" fill="#c3c2b7" text-anchor="start" font-weight="400">UnrealPy compiles the game&#x27;s modules with Cython, unchanged: how many times faster each kind of</text>
@@ -14,55 +14,55 @@
 <line x1="656.0" y1="112" x2="656.0" y2="452" stroke="#2c2c2a"/>
 <text x="656.0" y="470.0" font-size="12" fill="#898781" text-anchor="middle" font-weight="400">2.5×</text>
 <text x="28.0" y="134.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Animation and sprites</text>
-<g><title>Animation and sprites: 1.96× faster with Native</title>
-<path d="M236.0,120.0 H500.6 Q504.6,120.0 504.6,124.0 V134.0 Q504.6,138.0 500.6,138.0 H236.0 Z" fill="#3987e5"/>
+<g><title>Animation and sprites: 2.09× faster with Native</title>
+<path d="M236.0,120.0 H536.4 Q540.4,120.0 540.4,124.0 V134.0 Q540.4,138.0 536.4,138.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="512.6" y="134.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">2.0×</text>
+<text x="548.4" y="134.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">2.1×</text>
 <text x="28.0" y="168.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Network and lit mode</text>
-<g><title>Network and lit mode: 1.77× faster with Native</title>
-<path d="M236.0,154.0 H447.2 Q451.2,154.0 451.2,158.0 V168.0 Q451.2,172.0 447.2,172.0 H236.0 Z" fill="#3987e5"/>
+<g><title>Network and lit mode: 1.74× faster with Native</title>
+<path d="M236.0,154.0 H438.6 Q442.6,154.0 442.6,158.0 V168.0 Q442.6,172.0 438.6,172.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="459.2" y="168.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.8×</text>
+<text x="450.6" y="168.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.7×</text>
 <text x="28.0" y="202.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Bare loops</text>
-<g><title>Bare loops: 1.53× faster with Native</title>
-<path d="M236.0,188.0 H380.2 Q384.2,188.0 384.2,192.0 V202.0 Q384.2,206.0 380.2,206.0 H236.0 Z" fill="#3987e5"/>
+<g><title>Bare loops: 1.55× faster with Native</title>
+<path d="M236.0,188.0 H384.7 Q388.7,188.0 388.7,192.0 V202.0 Q388.7,206.0 384.7,206.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="392.2" y="202.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.5×</text>
-<text x="28.0" y="236.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Menus, console, saves</text>
-<g><title>Menus, console, saves: 1.40× faster with Native</title>
-<path d="M236.0,222.0 H343.5 Q347.5,222.0 347.5,226.0 V236.0 Q347.5,240.0 343.5,240.0 H236.0 Z" fill="#3987e5"/>
+<text x="396.7" y="202.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.5×</text>
+<text x="28.0" y="236.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Monster AI</text>
+<g><title>Monster AI: 1.46× faster with Native</title>
+<path d="M236.0,222.0 H359.4 Q363.4,222.0 363.4,226.0 V236.0 Q363.4,240.0 359.4,240.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="355.5" y="236.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.4×</text>
-<text x="28.0" y="270.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Monster AI</text>
-<g><title>Monster AI: 1.38× faster with Native</title>
-<path d="M236.0,256.0 H338.5 Q342.5,256.0 342.5,260.0 V270.0 Q342.5,274.0 338.5,274.0 H236.0 Z" fill="#3987e5"/>
+<text x="371.4" y="236.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.5×</text>
+<text x="28.0" y="270.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Level queries</text>
+<g><title>Level queries: 1.44× faster with Native</title>
+<path d="M236.0,256.0 H355.2 Q359.2,256.0 359.2,260.0 V270.0 Q359.2,274.0 355.2,274.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="350.5" y="270.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.4×</text>
-<text x="28.0" y="304.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Level queries</text>
-<g><title>Level queries: 1.35× faster with Native</title>
-<path d="M236.0,290.0 H329.2 Q333.2,290.0 333.2,294.0 V304.0 Q333.2,308.0 329.2,308.0 H236.0 Z" fill="#3987e5"/>
+<text x="367.2" y="270.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.4×</text>
+<text x="28.0" y="304.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Menus, console, saves</text>
+<g><title>Menus, console, saves: 1.36× faster with Native</title>
+<path d="M236.0,290.0 H332.7 Q336.7,290.0 336.7,294.0 V304.0 Q336.7,308.0 332.7,308.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="341.2" y="304.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.3×</text>
+<text x="344.7" y="304.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.4×</text>
 <text x="28.0" y="338.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Scans over the map</text>
-<g><title>Scans over the map: 1.27× faster with Native</title>
-<path d="M236.0,324.0 H307.5 Q311.5,324.0 311.5,328.0 V338.0 Q311.5,342.0 307.5,342.0 H236.0 Z" fill="#3987e5"/>
+<g><title>Scans over the map: 1.35× faster with Native</title>
+<path d="M236.0,324.0 H329.7 Q333.7,324.0 333.7,328.0 V338.0 Q333.7,342.0 329.7,342.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="319.5" y="338.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.3×</text>
+<text x="341.7" y="338.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.3×</text>
 <text x="28.0" y="372.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Level setup</text>
-<g><title>Level setup: 1.24× faster with Native</title>
-<path d="M236.0,358.0 H300.5 Q304.5,358.0 304.5,362.0 V372.0 Q304.5,376.0 300.5,376.0 H236.0 Z" fill="#3987e5"/>
+<g><title>Level setup: 1.30× faster with Native</title>
+<path d="M236.0,358.0 H315.7 Q319.7,358.0 319.7,362.0 V372.0 Q319.7,376.0 315.7,376.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="312.5" y="372.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.2×</text>
+<text x="327.7" y="372.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.3×</text>
 <text x="28.0" y="406.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Player state</text>
 <g><title>Player state: 1.19× faster with Native</title>
-<path d="M236.0,392.0 H286.4 Q290.4,392.0 290.4,396.0 V406.0 Q290.4,410.0 286.4,410.0 H236.0 Z" fill="#3987e5"/>
+<path d="M236.0,392.0 H286.5 Q290.5,392.0 290.5,396.0 V406.0 Q290.5,410.0 286.5,410.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="298.4" y="406.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.2×</text>
+<text x="298.5" y="406.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.2×</text>
 <text x="28.0" y="440.0" font-size="14" fill="#f0efec" text-anchor="start" font-weight="600">Calls into the engine</text>
 <g><title>Calls into the engine: 1.18× faster with Native</title>
-<path d="M236.0,426.0 H283.0 Q287.0,426.0 287.0,430.0 V440.0 Q287.0,444.0 283.0,444.0 H236.0 Z" fill="#3987e5"/>
+<path d="M236.0,426.0 H281.6 Q285.6,426.0 285.6,430.0 V440.0 Q285.6,444.0 281.6,444.0 H236.0 Z" fill="#3987e5"/>
 </g>
-<text x="295.0" y="440.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.2×</text>
+<text x="293.6" y="440.0" font-size="13" fill="#c3c2b7" text-anchor="start" font-weight="400">1.2×</text>
 <text x="446.0" y="492.0" font-size="12" fill="#898781" text-anchor="middle" font-weight="400">UnrealPy time ÷ UnrealPy Native time (1× is no gain)</text>
 <text x="28.0" y="518.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400">Shipping Win64 builds, one machine, Unreal Engine 5.9.</text>
 </svg>
