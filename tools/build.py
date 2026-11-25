@@ -19,8 +19,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pybp.api import Api  # noqa: E402
-from pybp.compile import Fn  # noqa: E402
-from pybp.model import EVENTS, Func, Program, SourceError  # noqa: E402
+from pybp.compile import CONSTRUCTION_SCRIPT, Fn  # noqa: E402
+from pybp.model import EVENTS, Func, NotConst, Program, SourceError  # noqa: E402
 from pybp.types import ROOT, T  # noqa: E402
 from ue_mcp import Client, McpError  # noqa: E402
 
@@ -30,6 +30,8 @@ OUT = REPO / "Saved" / "pybp"
 BASIC = {"int": "int", "float": "double", "bool": "bool", "str": "string", "name": "name", "byte": "byte",
          "text": "text"}
 BASIC_STRUCTS = ("Vector", "Rotator", "Transform", "Vector2D", "LinearColor")
+# Engine parents of the source classes that are actors: theirs have a construction script.
+ACTOR_PARENTS = {"Actor", "Character", "Pawn", "PlayerController", "PlayerState", "GameModeBase", "GameStateBase", "HUD"}
 # The engine's function flags of a remote call (EFunctionFlags): FUNC_Net, FUNC_NetReliable and where it runs.
 FUNC_NET, FUNC_RELIABLE = 0x40, 0x80
 FUNC_WHERE = {"server": 0x200000, "client": 0x1000000, "multicast": 0x4000}
@@ -118,6 +120,32 @@ def module_order(prog: Program) -> list:
     return done
 
 
+def default_value(prog: Program, module, node):
+    """A class default as editor Python sets it (a number, string, bool or list of them), or None when the value
+    is not a constant."""
+    if isinstance(node, (ast.List, ast.Tuple)):
+        items = [default_value(prog, module, item) for item in node.elts]
+        return None if any(item is None for item in items) else items
+    try:
+        return prog.const(module, node)
+    except NotConst:
+        return None
+
+
+def called_methods(prog: Program) -> set[str]:
+    """The names of the methods some source calls (`x.name(...)`; `super().name()` is no call from outside)."""
+    found = set()
+    funcs = [f for m in prog.modules.values() for f in m.funcs.values()]
+    funcs += [f for m in prog.modules.values() for c in m.classes.values() for f in c.methods.values()]
+    for fn in funcs:
+        for node in ast.walk(fn.node):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                base = node.func.value
+                if not (isinstance(base, ast.Call) and isinstance(base.func, ast.Name) and base.func.id == "super"):
+                    found.add(node.func.attr)
+    return found
+
+
 def default_text(prog: Program, module, node) -> str | None:
     if node is None:
         return None
@@ -148,7 +176,11 @@ def translate(prog: Program, api: Api) -> dict:
 
     def blueprint(path: str, parent: str, variables: list[dict], functions: list[Func]) -> None:
         # A method a parent class of the sources also has is an override: its graph is made from the parent's.
-        overrides = [f.name for f in functions if f.cls is not None and prog.method_of(f.cls.parent, f.name)]
+        overrides = [
+            f.name for f in functions
+            if f.cls is not None and (parent_fn := prog.method_of(f.cls.parent, f.name)) is not None
+            and inline_body(parent_fn) is None  # a parent's method written into its event graph is no function
+        ]
         plan["blueprints"].append({"path": path, "parent": parent, "variables": variables,
                                    "functions": [f.name for f in functions if f.name not in overrides],
                                    "overrides": overrides})
@@ -197,6 +229,22 @@ def translate(prog: Program, api: Api) -> dict:
     for module in prog.modules.values():
         if module.funcs:
             blueprint(f"{ROOT}/{module.name}", "BlueprintFunctionLibrary", [], list(module.funcs.values()))
+    called = called_methods(prog)
+    inline_bodies: dict[int, list[str] | None] = {}
+
+    def inline_body(method: Func) -> list[str] | None:
+        """The statements of an engine event's method when they go into the event graph itself: the method is
+        never called from the sources (the benchmarks call `tick`) and its body needs no local variables."""
+        if id(method) not in inline_bodies:
+            body = None
+            if method.name in EVENTS and method.name not in called and not method.rpc:
+                try:
+                    body = Fn(prog, api, method).event_body(EVENTS[method.name][1])
+                except SourceError:
+                    body = None
+            inline_bodies[id(method)] = body
+        return inline_bodies[id(method)]
+
     for name in class_order(prog):
         cls = prog.cls(name)
         assert cls is not None
@@ -210,13 +258,32 @@ def translate(prog: Program, api: Api) -> dict:
         # A remote call is a custom event with the engine's net flags; an event has no local variables, so the
         # method's body is the function `<name>_body`, which the event calls.
         remote = [m for m in cls.methods.values() if m.rpc]
-        functions = [m for m in cls.methods.values() if not m.rpc]
+        inline = {m.name: body for m in cls.methods.values() if (body := inline_body(m)) is not None}
+        functions = [m for m in cls.methods.values() if not m.rpc and m.name not in inline]
+        removed = list(inline)
+        # `post_init` is the class's construction script itself. The engine runs the parents' construction
+        # scripts first, which is where Python's post_init calls `super().post_init()`.
+        construction = cls.methods.get("post_init")
+        actor = prog.engine_parent(name) in ACTOR_PARENTS
+        if construction is None and actor:
+            removed.append("post_init")  # one whose values all moved to the Class Defaults
+        if construction is not None and actor:
+            if prog.method_of(cls.parent, "post_init") is not None and not any(
+                isinstance(n, ast.Attribute) and n.attr == "post_init" and isinstance(n.value, ast.Call)
+                for n in ast.walk(construction.node)
+            ):
+                errors.append(f"{cls.module.file}: {name}.post_init must call super().post_init() first: the "
+                              "engine runs the parent's construction script anyway")
+            functions = [dataclasses.replace(m, name=CONSTRUCTION_SCRIPT) if m is construction else m
+                         for m in functions]
+            removed.append("post_init")
         for m in remote:
             if m.returns:
                 errors.append(f"{cls.module.file}: {m.name}: a remote call returns nothing")
             functions.append(dataclasses.replace(m, name=m.name + "_body", rpc=""))
         blueprint(f"{ROOT}/{name}", cls.parent, variables, functions)
         entry = plan["blueprints"][-1]
+        entry["remove"] = removed
         entry["remote"] = [
             {"name": m.name, "flags": FUNC_NET | FUNC_WHERE[m.rpc] | (FUNC_RELIABLE if m.reliable else 0)}
             for m in remote
@@ -225,22 +292,38 @@ def translate(prog: Program, api: Api) -> dict:
             {"name": c[0], "class": c[1], "parent": c[2], "values": cls.component_values.get(c[0], {})}
             for c in cls.components
         ]
+        # Class Defaults: the values a class body gives (engine properties: `hud_class = DoomHUD`) and the
+        # values its variables are declared with (`health: int = replicated(100)`).
         entry["defaults"] = {
             key: {"class": value.id} if isinstance(value, ast.Name) and prog.cls(value.id) else
-            {"value": default_text(prog, cls.module, value)}
+            {"value": default_value(prog, cls.module, value)}
             for key, value in cls.defaults.items()
         }
+        for var in cls.fields.values():
+            if var.name not in components and var.default is not None:
+                value = default_value(prog, cls.module, var.default)
+                if value is None:
+                    errors.append(f"{cls.module.file}: {name}.{var.name}: the declared value is no constant")
+                else:
+                    entry["defaults"][var.name] = {"value": value}
         events = []
         for method in cls.methods.values():
-            if prog.method_of(cls.parent, method.name) is not None:
+            if method.name in inline:
+                event, names = EVENTS[method.name]
+                params = f" (params {' '.join(f'({n})' for n in names)})" if names else ""
+                body = "\n".join("  " + line for chunk in inline[method.name] for line in chunk.split("\n"))
+                events.append(f"(event `{event}`{params}\n{body or '  _'})")
+                continue
+            ancestor = prog.method_of(cls.parent, method.name)
+            if ancestor is not None and inline_body(ancestor) is None:
                 continue  # the parent's event graph already calls this method: the override runs
             if method.name in EVENTS:
                 event, names = EVENTS[method.name]
                 args = " ".join(f":`{p.name}` {n}" for p, n in zip(method.params, names, strict=False))
                 params = f" (params {' '.join(f'({n})' for n in names)})" if names else ""
                 events.append(f"(event `{event}`{params}\n  (`self.{method.name}`{' ' if args else ''}{args}))")
-            if method.name == "post_init" and prog.engine_parent(name) not in ("ActorComponent", "Object"):
-                events.append("(fn `UserConstructionScript`\n  (`self.post_init`))")
+        if construction is None and actor:
+            events.append(f"(fn `{CONSTRUCTION_SCRIPT}`\n  _)")  # nothing left to construct: an empty script
         for method in remote:
             params = " ".join(f"({p.name} :type {json.dumps(reg.spell(p.type))})" for p in method.params)
             args = "".join(f" :`{p.name}` {p.name}" for p in method.params)
@@ -260,6 +343,7 @@ def translate(prog: Program, api: Api) -> dict:
                           f"    (`self.{var.notify}`)))")
         if events:
             file = dsl_dir / name / "_events.dsl"
+            file.parent.mkdir(exist_ok=True)  # a class whose methods all went into its event graph has no functions
             file.write_text("\n".join(events), encoding="utf-8")
             entry["events_file"] = str(file)
             plan["bodies"].append({"asset": f"{ROOT}/{name}", "scope": "", "file": str(file),

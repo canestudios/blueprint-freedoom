@@ -11,12 +11,12 @@ in unrealpy-freedoom and brought over (below).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/frame-dark.svg">
-  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.67 ms (1.3 times faster than UnrealPy), UnrealPy 0.85 ms, Blueprints 1.44 ms (1.7 times slower).">
+  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.67 ms (1.3 times faster than UnrealPy), UnrealPy 0.85 ms, Blueprints 1.23 ms (1.4 times slower).">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/functions-dark.svg">
-  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 52 of the 58 functions, 53 with Native modules. Blueprint time over UnrealPy time, median per kind of work: scans over the map 8.5 times, animation and sprites 7.1, bare loops 5.3, network and lit mode 5.0, level setup 3.5, level queries 3.2, menus, console and saves 3.1, monster AI 1.4, calls into the engine 1.2, player state 0.58.">
+  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 50 of the 58 functions, 54 with Native modules. Blueprint time over UnrealPy time, median per kind of work: animation and sprites 5.9 times, scans over the map 5.5, network and lit mode 4.3, bare loops 4.3, menus, console and saves 3.2, level setup 3.1, level queries 2.4, monster AI 1.4, calls into the engine 1.2, player state 0.55.">
 </picture>
 
 <picture>
@@ -26,17 +26,18 @@ in unrealpy-freedoom and brought over (below).
 
 Both games run the same functions on the same inputs, and every result matches (the benchmark fails
 otherwise). Every side is a Shipping build: the Python game packaged with UnrealPy's defaults (its modules as
-bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged.
-UnrealPy is cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. Measured on a laptop with a
+bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged,
+its graphs written the way Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms)). UnrealPy is
+cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. Measured on a laptop with a
 13th Gen Intel Core i7-13650HX (14 cores, 20 threads) and 64 GB of DDR5-4800 RAM; nothing is drawn, so no GPU
 takes part. What the numbers say:
 
 - **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.85 ms in
-  UnrealPy and 1.44 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
+  UnrealPy and 1.23 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
   pathfinding, string work, plain loops) takes 2× to 19× longer as Blueprints: `targets` 19×,
-  `find_sprite_view` 17×, `secret_total` 12×, `state_frame` 7.1×, `route` 3.0×.
+  `secret_total` 12×, `find_sprite_view` 7.0×, `state_frame` 5.9×, `route` 2.6×.
 - **Native Modules make the same Python faster again, unchanged.** Compiled with Cython, the frame takes
-  0.67 ms, less than half the Blueprints' time, and UnrealPy wins 53 of the 58 functions. Pure Python gains
+  0.67 ms, 1.8× faster than the Blueprints, and UnrealPy wins 54 of the 58 functions. Pure Python gains
   most (`state_frame` 2.5×, `targets` 2.1×), code that calls the engine least (`ray` 1.02×).
 - **Cython's annotation typing does not speed it up.** With every module UnrealPy can compile compiled with
   annotation typing (**Native Annotation Typing**: the game's modules, UnrealPy's `ue` package,
@@ -45,14 +46,21 @@ takes part. What the numbers say:
   is 0.5% slower. Functions that take numbers but work on the map's Python lists and dicts get slower,
   up to 1.7× (`sector_at`): a typed number becomes a C double, and turns back into a new Python object wherever
   it meets one. First measured in the [annotation typing report](bench/results/2026-11-24-annotation-typing.md).
+- **Idiomatic Blueprints narrow the gap a little.** The Blueprints were first a line-by-line port of the Python
+  game. Writing them as Blueprints are meant to be written (arrays read by reference, names as Names, the
+  game instance cast once per call, a Branch for an expensive condition, the Construction Script and Class
+  Defaults) made the Blueprint frame 15% faster (1.44 ms, [the literal port's report](bench/results/2026-11-25-shipping-literal-port.md))
+  and the median function 6% faster: `find_sprite_view` 2.4×, `plan_movers` 1.6×, `mover_values` 1.5×. The rest
+  of the gap is the Blueprint virtual machine's own cost per node: a loop over the map's sectors takes the same
+  84 µs whether it copies each sector out of the array or reads it in place (`secret_total`).
 - **Engine work costs about the same.** Where the time goes into the engine, both sides call the same C++:
-  `ray` 1.2×, `refresh_door` 1.0×, the level's `build` 1.2×. Monster AI, which traces lines to the marine,
-  is close: `sees` 0.87× and `look` 0.91× favour the Blueprints, `tick_awake` 1.4× UnrealPy.
+  `ray` 1.2×, `refresh_door` 1.0×, the level's `build` 1.1×. Monster AI, which traces lines to the marine,
+  is close: `sees` 0.88× and `look` 0.92× favour the Blueprints, `tick_awake` 1.4× UnrealPy.
 - **Blueprints win at reading and writing engine objects field by field.** Each property of an engine object
   that Python touches is a trip through UnrealPy's binding; a Blueprint reads it in place. `pickup` and `hurt`,
-  which set several replicated fields of the player state, run 1.5× and 2.0× as fast as Blueprints (1.2× and
-  1.8× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 1.9× as
-  fast as a Blueprint than in bytecode Python (1.5× against Native): Python builds each of the save's structs
+  which set several replicated fields of the player state, run 1.6× and 2.0× as fast as Blueprints (1.3× and
+  1.8× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 1.8× as
+  fast as a Blueprint than in bytecode Python (1.4× against Native): Python builds each of the save's structs
   (one per thing, door and floor) and hands them to the binding, where the port writes the fields in place.
 
 The [full report](bench/results/2026-11-25-shipping.md) has every function's times on every side;
@@ -92,6 +100,30 @@ parsed, never run), and `tools/build.py` turns it into Blueprint assets:
   module's generated `init_tables`, as Python fills them at import;
 - every Python local is a Blueprint local variable and every expression a tree of pure nodes, so a
   function runs the same steps in the same order as its source.
+
+### Blueprint idioms
+
+The graphs do those steps the way a Blueprint does them, not the way Python's interpreter does:
+
+- **Arrays are read in place.** A loop that only reads its array is a For Loop over the indices with
+  **Get (a ref)**, and `items[i]` is a Get (a ref) too: an element is never copied out of its array to be read.
+  A loop that changes a struct element, or keeps its variable after the loop, copies it, as Python's list of
+  values here needs. A dict loop takes the map's Keys and Values once and reads them by index.
+- **Identifiers are Names**: the kinds of moving sector (`door`, `floor`, `ceiling`) and the actions of the
+  special lines (`lift`, `crush`...), which a Name compares and copies as a number.
+- **The game instance is cast once per call.** The module tables live on `DoomGlobals`; a function that reads
+  them casts the game instance into a local at its start instead of at every read.
+- **An expensive condition is behind a Branch.** Blueprint's AND and OR evaluate every operand; an operand that
+  calls string, container search or engine functions is skipped by a Branch when the ones before it decide,
+  as Python's `and`/`or` skip it.
+- **Construction and defaults are the engine's.** A class's `post_init` is its Construction Script (the
+  engine runs the parent's first), and the values its variables start with are its Class Defaults.
+- **Engine events hold their code** (BeginPlay, EndPlay, the overlaps) where it needs no local variables;
+  otherwise the event calls the method's function. Every `tick` is a function the Tick event calls: the
+  benchmark calls each actor's tick as the engine would, and an event cannot be called from another Blueprint.
+
+Blueprint's own For Each Loop (Map) and (Set) nodes are not used: the Graph DSL wires the end of their loop
+body on to the statements after them, which would leave the loop after one turn.
 
 The translator writes the graphs in Epic's Graph DSL (the `BlueprintToolsets` plugin) and applies them through
 the editor's MCP server (`ModelContextProtocol` plugin); the generated DSL of every function is kept in

@@ -53,7 +53,7 @@ def mover_values(mode: LevelRuntime) -> list[float]:
     return values
 
 
-def set_mover(mode: LevelRuntime, kind: str, index: int, value: float) -> None:
+def set_mover(mode: LevelRuntime, kind: Name, index: int, value: float) -> None:
     """Move one door, floor or ceiling (a client applying the server's state)."""
     actor: Actor = None
     if kind == "door":

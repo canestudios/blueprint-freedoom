@@ -74,19 +74,13 @@ class DoomSprite(SpriteActor):
     pose: str = rep_notify("", "on_pose")
     taken: bool = rep_notify(False, "on_taken")
     dropped: bool = replicated(False)
-    thing_id: int
+    thing_id: int = -1
     prepared: bool
     always_tick: bool
     lift: Vector
-    floor_sector: int
+    floor_sector: int = -1
 
     def post_init(self) -> None:
-        self.key = ""
-        self.thing_id = -1
-        self.prepared = False
-        self.always_tick = False
-        self.lift = KismetMathLibrary.MakeVector(0.0, 0.0, 0.0)
-        self.floor_sector = -1
         BoxComponent.SetBoxExtent(self.pickup_zone, KismetMathLibrary.MakeVector(36 * SCALE, 36 * SCALE, 60 * SCALE), False)
         SceneComponent.SetMobility(self.billboard, EComponentMobility.Movable)
         PrimitiveComponent.SetCollisionEnabled(self.billboard, ECollisionEnabled.NoCollision)
@@ -256,15 +250,11 @@ class DoomBarrel(SpriteActor):
     billboard = component(MaterialBillboardComponent, parent="body")
     pose: str = rep_notify("", "on_pose")
     exploded: bool = rep_notify(False, "on_exploded")
-    thing_id: int
-    health: int
+    thing_id: int = -1
+    health: int = 20
     clock: float
 
     def post_init(self) -> None:
-        self.key = ""
-        self.thing_id = -1
-        self.health = 20
-        self.clock = 0.0
         BoxComponent.SetBoxExtent(self.body, KismetMathLibrary.MakeVector(10 * SCALE, 10 * SCALE, 21 * SCALE), False)
         SceneComponent.SetMobility(self.billboard, EComponentMobility.Movable)
         PrimitiveComponent.SetCollisionEnabled(self.billboard, ECollisionEnabled.NoCollision)
@@ -336,15 +326,11 @@ class DoomBarrel(SpriteActor):
 class DoomEffect(DoomSprite):
     """A short-lived effect (puff, blood, teleport flash): each machine spawns its own, none replicates."""
 
-    effect_name: str
+    effect_name: str = "teleport"
     age: float
 
-    def post_init(self) -> None:
-        super().post_init()
-        self.ticks = True
-        Actor.SetReplicates(self, False)
-        self.effect_name = "teleport"
-        self.age = 0.0
+    ticks = True
+    replicates = False  # the engine's Replicates
 
     def begin_play(self) -> None:
         Actor.SetActorTickEnabled(self, True)

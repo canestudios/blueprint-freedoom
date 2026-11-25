@@ -54,6 +54,24 @@ TL = "KismetTextLibrary"
 FORMAT_SPEC = re.compile(r"(?P<sign>\+?)(?:0(?P<width>\d+))?(?:\.(?P<places>\d+))?(?P<kind>[df]?)")
 
 
+CONSTRUCTION_SCRIPT = "UserConstructionScript"  # the graph a class's `post_init` becomes
+GLOBALS_LOCAL = "doom_globals"  # the local holding the game instance, where the module tables live
+GLOBALS_CAST = f"(cast `{ROOT}/DoomGlobals` (`GameplayStatics.GetGameInstance`) :!pure true)"
+
+
+COSTLY = re.compile(
+    r"`(KismetStringLibrary|BlueprintMapLibrary|BlueprintSetLibrary|KismetSystemLibrary|GameplayStatics)\."
+    r"|`KismetArrayLibrary\.Array_(Find|Contains)`"
+)
+
+
+def costly(code: str) -> bool:
+    """Whether an operand of `and`/`or` calls string, container search or engine functions. Blueprint's AND and
+    OR nodes evaluate every operand; such an operand goes behind a Branch instead, which skips it as Python's
+    `and`/`or` do."""
+    return COSTLY.search(code) is not None
+
+
 def quote(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
@@ -188,6 +206,7 @@ class Fn:
             self.taken |= set(cls.fields) | set(cls.methods)
         self.breaks: dict[tuple[str, str], list[str]] = {}
         self.empties: dict[T, str] = {}
+        self.uses_globals = False
 
     # -- helpers ---------------------------------------------------------------------------------------------
 
@@ -301,7 +320,24 @@ class Fn:
                 ast.Assign([ast.Name(flag, ast.Store())], ast.Constant(False)), stmts[0]))
             stmts = [start, *lift_returns(stmts, flag)]
         body += self.block(stmts)
+        if self.uses_globals:
+            # The module tables live on the game instance: one reference for the whole call, as a Blueprint keeps
+            # a cast result instead of casting again at every read.
+            self.locals[GLOBALS_LOCAL] = T("object", "DoomGlobals")
+            body.insert(0, self.wr(GLOBALS_LOCAL, GLOBALS_CAST))
         return "\n".join([self.signature(), *("  " + line for chunk in body for line in chunk.split("\n"))]) + ")"
+
+    def event_body(self, pins: list[str]) -> list[str] | None:
+        """The method's statements for its engine event's graph, its parameters read from the event's pins; None
+        when they need what an event graph lacks: local variables, or a return."""
+        if self.fn.returns or self.shadow or any(isinstance(n, ast.Return) for n in ast.walk(self.fn.node)):
+            return None
+        for param, pin in zip(self.fn.params, pins, strict=False):
+            self.wires[param.name] = (pin, param.type)
+        body = self.block(self.fn.node.body)
+        if self.locals or self.uses_globals:
+            return None
+        return body
 
     def signature(self, with_locals: bool = True) -> str:
         fn = self.fn
@@ -546,13 +582,61 @@ class Fn:
             hold = self.temp(t, "each")
             self.emit(self.wr(hold, code))
             code = self.rd(hold)
+        start = self.expr(index_start, INT)[0] if index_start is not None else ""
+        if self.only_read_in(target.id, s, t.a[0]):
+            # Blueprint's way through an array it only reads: a counted loop and Get (a ref), which reads the
+            # element in place where For Each would copy it out of the array.
+            index = self.uid("i")
+            loop_wires = {target.id: (self.array_item(code, index), t.a[0])}
+            if index_name is not None:
+                loop_wires[index_name] = (f"(+ {index} {start})" if start else index, INT)
+            return self.wired_loop(f"(for {index} (range (`{AL}.Array_Length` {code}))", [], s.body, loop_wires)
         element, index = self.uid("e"), self.uid("i")
         self.declare(target.id, t.a[0], s)
         first = [self.wr(self.local_name(target.id), element)]
         if index_name is not None:
-            start = self.expr(index_start, INT)[0] if index_start is not None else ""
             self.wires[index_name] = (f"(+ {index} {start})" if start else index, INT)
         return self.loop(f"(for ({element} {index}) {code}", first, s.body)
+
+    def only_read_in(self, name: str, loop: ast.For, element: T) -> bool:
+        """Whether a loop variable is only read, and only inside its loop (Python keeps it after the loop): then
+        it can be the array's element in place. A struct's members changed through it (`x.n = 1`,
+        `x.items.append(...)`) need it to be a copy, as the Python game's list holds values here."""
+        # A loop over the same name binds it again before reading it: what the other loop left there is unseen.
+        inside = {
+            id(node) for other in ast.walk(self.fn.node)
+            if isinstance(other, ast.For) and isinstance(other.target, ast.Name) and other.target.id == name
+            for node in ast.walk(other)
+        }
+        for node in ast.walk(self.fn.node):
+            if isinstance(node, ast.Name) and node.id == name and id(node) not in inside:
+                return False
+        for node in ast.walk(loop):
+            targets: list[ast.AST] = []
+            if isinstance(node, ast.Assign):
+                targets = list(node.targets)
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)) or (isinstance(node, ast.For) and node is not loop):
+                targets = [node.target]
+            elif isinstance(node, ast.Delete):
+                targets = list(node.targets)
+            elif isinstance(node, (ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp)):
+                targets = [gen.target for gen in node.generators]
+            for target in targets:
+                for part in ast.walk(target):
+                    root = part
+                    while isinstance(root, (ast.Attribute, ast.Subscript)):
+                        root = root.value
+                    # The variable itself rebound, or a member of a struct value changed through it (an object's
+                    # members change in the object, which the array holds by reference).
+                    if isinstance(root, ast.Name) and root.id == name and (root is part or element.k != "object"):
+                        return False
+            if element.k == "struct" and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                root = node.func.value
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    root = root.value
+                if isinstance(root, ast.Name) and root.id == name:
+                    return False
+        return True
 
     def for_range(self, s: ast.For, it: ast.Call) -> list[str]:
         if not isinstance(s.target, ast.Name):
@@ -582,38 +666,48 @@ class Fn:
             raise self.fail(f".{mode}() needs a map, not {t}", s)
         key_t, value_t = t.a
         target = s.target
-        if mode == "values":
-            if not isinstance(target, ast.Name):
-                raise self.fail("values() needs one loop variable", s)
-            values = self.uid("values")
-            self.emit(f"(bind {values} (`{MAPL}.Map_Values` {code}))")
-            element, index = self.uid("e"), self.uid("i")
-            self.declare(target.id, value_t, s)
-            return self.loop(f"(for ({element} {index}) {values}", [self.wr(self.local_name(target.id), element)],
-                             s.body)
-        keys = self.uid("keys")
-        self.emit(f"(bind {keys} (`{MAPL}.Map_Keys` {code}))")
-        element, index = self.uid("e"), self.uid("i")
-        first = []
+        # The map's keys and values as arrays, taken once (Keys and Values run when the loop starts, in the same
+        # order), then read by index. Blueprint's own For Each Loop (Map) would be the node to use, but the Graph
+        # DSL wires the end of its loop body on to the statements after it, so it is not written here.
         if mode == "items":
             if not (isinstance(target, ast.Tuple) and len(target.elts) == 2):
                 raise self.fail("items() needs `for key, value in`", s)
             key_node, value_node = target.elts
             assert isinstance(key_node, ast.Name) and isinstance(value_node, ast.Name)
-            self.declare(key_node.id, key_t, s)
-            self.declare(value_node.id, value_t, s)
-            value, found = self.uid("v"), self.uid("f")
-            first = [
-                self.wr(self.local_name(key_node.id), element),
-                f"(bind ({value} {found}) (`{MAPL}.Map_Find` {code} {element}))",
-                self.wr(self.local_name(value_node.id), value),
-            ]
+            loop_vars = [(key_node.id, key_t, "Map_Keys"), (value_node.id, value_t, "Map_Values")]
+        elif not isinstance(target, ast.Name):
+            raise self.fail(f"a map loop over {mode}() needs one loop variable", s)
+        elif mode == "values":
+            loop_vars = [(target.id, value_t, "Map_Values")]
         else:
-            if not isinstance(target, ast.Name):
-                raise self.fail("a map loop needs one loop variable", s)
-            self.declare(target.id, key_t, s)
-            first = [self.wr(self.local_name(target.id), element)]
-        return self.loop(f"(for ({element} {index}) {keys}", first, s.body)
+            loop_vars = [(target.id, key_t, "Map_Keys")]
+        arrays = []
+        for _, _, function in loop_vars:
+            wire = self.uid("keys" if function == "Map_Keys" else "values")
+            self.emit(f"(bind {wire} (`{MAPL}.{function}` {code}))")
+            arrays.append(wire)
+        index = self.uid("i")
+        first = []
+        loop_wires = {}
+        for (name, item_t, _), array in zip(loop_vars, arrays, strict=True):
+            if self.only_read_in(name, s, item_t):
+                loop_wires[name] = (self.array_item(array, index), item_t)
+            else:
+                self.declare(name, item_t, s)
+                first.append(self.wr(self.local_name(name), self.array_item(array, index)))
+        return self.wired_loop(f"(for {index} (range (`{AL}.Array_Length` {arrays[0]}))", first, s.body, loop_wires)
+
+    def wired_loop(self, head: str, first: list[str], body: list[ast.stmt], wires: dict[str, tuple[str, T]]
+                   ) -> list[str]:
+        """A loop whose variables read the loop's own pins: they exist only inside it."""
+        saved = {name: self.wires[name] for name in wires if name in self.wires}
+        self.wires.update(wires)
+        try:
+            return self.loop(head, first, body)
+        finally:
+            for name in wires:
+                self.wires.pop(name, None)
+            self.wires.update(saved)
 
     # -- assignment --------------------------------------------------------------------------------------------
 
@@ -816,7 +910,10 @@ class Fn:
         return None
 
     def globals_object(self) -> str:
-        return f"(cast `{ROOT}/DoomGlobals` (`GameplayStatics.GetGameInstance`) :!pure true)"
+        if self.cls is not None and self.cls.name == "DoomGlobals":
+            return "self"
+        self.uses_globals = True
+        return self.rd(GLOBALS_LOCAL)
 
     def get_global(self, module: Module, name: str) -> str:
         return f"(`{ROOT}/DoomGlobals.{module.name}_{name}` {self.globals_object()})"
@@ -1114,7 +1211,7 @@ class Fn:
         for value in node.values[1:]:
             (code, vt), pre, unsafe = self.capture(lambda value=value: self.expr(value, None if logical else t))
             code = self.truthy(code, vt) if logical else self.fit(code, vt, t)
-            if logical and hold is None and not unsafe and not any(i for _, i in pre):
+            if logical and hold is None and not unsafe and not any(i for _, i in pre) and not costly(code):
                 self.pre += pre
                 joined.append(code)
                 continue
@@ -1327,9 +1424,9 @@ class Fn:
             self.unsafe = True
             if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
                 back, _ = self.expr(index.operand, INT)
-                return f"(`{AL}.Array_Get` {base} (- (`{AL}.Array_Length` {base}) {back}))", bt.a[0]
+                return self.array_item(base, f"(- (`{AL}.Array_Length` {base}) {back})"), bt.a[0]
             code, _ = self.expr(index, INT)
-            return f"(`{AL}.Array_Get` {base} {code})", bt.a[0]
+            return self.array_item(base, code), bt.a[0]
         if bt.k == "map":
             key, kt = self.expr(index, bt.a[0])
             value, found = self.uid("v"), self.uid("f")
@@ -1362,6 +1459,11 @@ class Fn:
         raise self.fail(f"cannot index {bt}", node)
 
     @staticmethod
+    def array_item(base: str, index: str) -> str:
+        """An element of an array by the palette's Get (a ref): read in place, never copied for the read."""
+        return f"(|GetArrayItem {base} {index})"
+
+    @staticmethod
     def negative(node: ast.expr) -> bool:
         """Whether a slice bound is written `-n` (counted from the end)."""
         return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)
@@ -1388,7 +1490,7 @@ class Fn:
         counter = self.uid("i")
         self.emit(f"(`{AL}.Array_Clear` {self.rd(result)})")
         self.emit(f"(for {counter} (range {low} {high})\n"
-                  f"  (`{AL}.Array_Add` {self.rd(result)} (`{AL}.Array_Get` {self.rd(source)} {counter})))")
+                  f"  (`{AL}.Array_Add` {self.rd(result)} {self.array_item(self.rd(source), counter)}))")
         return self.rd(result), bt
 
     # -- calls -------------------------------------------------------------------------------------------------
@@ -1765,6 +1867,8 @@ class Fn:
                 return self.own_call(module.funcs[name], None, node)
         if isinstance(base_node, ast.Call) and isinstance(base_node.func, ast.Name) and base_node.func.id == "super":
             assert self.cls is not None
+            if name == "post_init" and self.fn.name == CONSTRUCTION_SCRIPT:
+                return []  # the engine runs the parent's construction script before this one
             fn = self.p.method_of(self.cls.parent, name)
             args = " ".join(self.expr(a)[0] for a in node.args)
             self.emit(f"(`parent.{name}`{' ' if args else ''}{args})")
@@ -1829,7 +1933,7 @@ class Fn:
         if name == "pop":
             index = self.expr(args[0], INT)[0] if args else f"(- (`{AL}.Array_Length` {base}) 1)"
             hold = self.temp(item, "pop")
-            self.emit(self.wr(hold, f"(`{AL}.Array_Get` {base} {index})"))
+            self.emit(self.wr(hold, self.array_item(base, index)))
             self.emit(f"(`{AL}.Array_Remove` {base} {index})")
             return [(self.rd(hold), item)]
         if name == "index":

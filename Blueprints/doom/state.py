@@ -82,28 +82,7 @@ class DoomPlayerState(PlayerState):
     placed: bool
 
     def post_init(self) -> None:
-        self.health = 100
-        self.armor_type = 1
-        self.bullets = 50
-        self.weapon = "pistol"
-        self.fired_weapon = "pistol"
         self.weapons = {"fist", "pistol"}
-        self.keys.clear()
-        self.key_kinds.clear()
-        self.frag_table = [0, 0, 0, 0]
-        self.power_until = [0.0, 0.0, 0.0, 0.0]
-        self.cooldown = 0.0
-        self.weapon_clock = 0.0
-        self.weapon_action = ""
-        self.weapon_event = 0
-        self.fire_held = False
-        self.pain = 0.0
-        self.pickup_flash = 0.0
-        self.berserk_flash = 0.0
-        self.has_last_xy = False
-        self.respawn_timer = 0.0
-        self.placed = False
-        self.has_aim = False
 
     def begin_play(self) -> None:
         if Actor.HasAuthority(self):
@@ -421,33 +400,21 @@ class DoomGameState(LevelRuntime):
     switch_state: list[int] = rep_notify([], "on_switches")
     secret_count: int = replicated(0)
     server_elapsed: float = replicated(0.0)
-    built_serial: int  # Python's `built` tuple: the serial and the map this machine built
+    built_serial: int = -1  # Python's `built` tuple: the serial and the map this machine built
     built_marker: str
     synced: bool
     intermission_music: bool
     ending_music: bool
     local_switches: set[int]
-    things_scan: float
+    things_scan: float = -9.0
     thing_actors: list[Actor]
+
+    networked = True
+    started = True
+    positioned = True
 
     def post_init(self) -> None:
         self.init_common()
-        self.networked = True
-        self.menu = ""
-        self.started = True
-        self.testing = False
-        self.positioned = True
-        self.ready = False
-        self.loaded_map = False  # Python's `loaded_map` is a property that reads `ready`
-        self.built_serial = -1
-        self.built_marker = ""
-        self.synced = False
-        self.intermission_music = False
-        self.ending_music = False
-        self.local_switches.clear()
-        self.maps.clear()
-        self.things_scan = -9.0
-        self.thing_actors.clear()
         # Python's `secrets` is a property here, a range of `secret_count`; nothing reads a client's secrets.
 
     def begin_play(self) -> None:

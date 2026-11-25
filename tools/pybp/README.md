@@ -15,9 +15,9 @@ so in a comment at that place.
 | top-level `def` | a function of the module's function library, `/Game/DoomBP/<module>` |
 | `class X(Struct)` | a user-defined struct, `/Game/DoomBP/structs/X` |
 | `class X(Parent)` | a Blueprint class `/Game/DoomBP/X`; `Parent` is an engine class or a class of the sources |
-| annotated class field | a variable of the class |
+| annotated class field | a variable of the class; `name: T = value` gives it that value in the Class Defaults |
 | `name = component(Class, parent="Other", prop=value)` | a component (the properties are set on its template) |
-| `prop = Value` in a class body | a class default (`default_pawn_class = DoomMarine`) |
+| `prop = Value` in a class body | a class default: an engine property (`default_pawn_class = DoomMarine`) or a variable of a parent class (`ticks = True`) |
 | `NAME = 3` / `NAME: float = 1 / 35` at module level | a constant, written into the graphs as a literal |
 | `NAME: dict[...] = {...}`, `NAME: Global[T] = value` at module level | a variable of the game instance (`DoomGlobals`), named `<module>_<NAME>` |
 | any other module-level statement | a line of the module's generated `init_tables()`, run when the game starts |
@@ -26,7 +26,7 @@ so in a comment at that place.
 
 | Source | Blueprint |
 | --- | --- |
-| `name: T = replicated(value)` | a variable replicated to the clients (the value is ignored: set defaults in `post_init`) |
+| `name: T = replicated(value)` | a variable replicated to the clients, `value` its Class Default |
 | `name: T = rep_notify(value, "callback")` | a RepNotify variable; its `OnRep_<name>` function calls `self.callback()` on a client |
 | `@server`, `@client` or `@multicast` on a method, with `@reliable` or without | a remote call: a custom event with the engine's net flags (Run on Server, Run on Owning Client, Multicast; Reliable) |
 
@@ -44,10 +44,14 @@ authority, as the Python game's callbacks run. A child class cannot declare its 
 declared. Every source class that replicates turns replication on for its instances itself
 (`net.replicate`, as the Python game does).
 
-Methods named after engine events are called by the event: `begin_play`, `tick(delta_seconds)`, `end_play`,
-`receive_draw_hud(size_x, size_y)`, `actor_begin_overlap(other)`, `actor_end_overlap(other)`
-(`EVENTS` in `model.py`). `post_init` is called by the construction script. A method that a parent class of the
-sources also has is a Blueprint function override; `super().method()` calls the parent's.
+Methods named after engine events (`EVENTS` in `model.py`: `begin_play`, `tick(delta_seconds)`, `end_play`,
+`receive_draw_hud(size_x, size_y)`, `actor_begin_overlap(other)`, `actor_end_overlap(other)`) are the event's own
+code in the event graph when no source calls them and their body needs no local variable (an event graph has
+none); otherwise the event calls the method's function. `tick` is always a function: the benchmarks call it.
+`post_init` is the class's Construction Script itself: the engine runs the parent classes' first, so its
+`super().post_init()` (which a child's `post_init` must call first) makes no node. Its constant assignments belong
+in the Class Defaults (`name: T = value`). A method that a parent class of the sources also has is a Blueprint
+function override; `super().method()` calls the parent's.
 
 ## Types
 
@@ -117,7 +121,14 @@ Engine functions are looked up in the editor the first time (the DSL's `Schema`)
 - Expressions are trees of pure nodes. A call with an exec pin (every function of the sources, and impure
   engine functions) is lifted out, in evaluation order, into a statement before the one that uses its result.
 - `a and b` / `a or b` become a branch when evaluating `b` may run a call or fail (a member of an object
-  that may be `None`, an index, a division): Blueprint's `AND` evaluates both sides.
+  that may be `None`, an index, a division), or calls string, container search or engine functions:
+  Blueprint's `AND` evaluates both sides.
+- An element of an array is read with Get (a ref): `items[i]`, and the variable of a loop that only reads it
+  (the loop is then a For Loop over the indices). A loop whose variable is rebound, keeps its value after the
+  loop, or changes a member of a struct element copies the element into a local (For Each). A dict loop reads
+  the map's Keys and Values arrays, taken once, by index.
+- A function that reads or writes a module table casts the game instance (`DoomGlobals`) once, into the local
+  `doom_globals`, at its start.
 - A `while` whose condition runs calls keeps the condition in a flag computed before the loop and at the end
   of each turn. `break` in a `while` clears a flag (the While Loop macro has no break).
 - `continue` is removed by moving what it skips into the other branch.
@@ -157,5 +168,4 @@ function that moved up to a parent class of the sources is removed from the chil
 
 ## Not there yet
 
-- Default values of class variables: set them in `post_init`.
 - A function library cannot spawn an actor: `spawn` there goes through `DoomGlobals.spawn_actor`.

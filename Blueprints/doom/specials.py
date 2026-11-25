@@ -62,10 +62,14 @@ GROUPS: dict[str, IntList] = {
     "teleport": IntList([39, 97, 125, 126]),
     "light": IntList([12, 13, 17, 35, 79, 80, 81, 104, 138, 139]),
 }
-ACTIONS: dict[int, str] = {}
+ACTIONS: dict[int, Name] = {}  # identifiers: a Name compares and copies as a number
+# The door actions, which Python finds by their prefix (`action.startswith("door_")`): a Name has no text.
+DOOR_ACTIONS: set[Name] = set()
 for group in GROUPS:
     for number in GROUPS[group].items:
         ACTIONS[number] = group
+    if group.startswith("door_"):
+        DOOR_ACTIONS.add(group)
 FAST: set[int] = {36, 70, 71, 77, 98}
 for fast in range(99, 138):
     FAST.add(fast)
@@ -105,7 +109,7 @@ def plan(mode: LevelRuntime) -> None:
     ceiling_sectors: set[int] = set()
     for line in mode.data.lines:
         action = ACTIONS.get(line.special, "")
-        if action.startswith("door_"):
+        if action in DOOR_ACTIONS:
             for target in targets(mode, line):
                 door_sectors.add(target)
         if action in ("crush", "ceiling_lower", "ceiling_raise", "stop_crush"):
@@ -213,7 +217,7 @@ def activate(mode: DoomHangarMode, index: int, activation: str = "use", who: Doo
             low_ceiling = min(low_ceiling, c)
             high_ceiling = c if first else max(high_ceiling, c)
             first = False
-        if action.startswith("door_"):
+        if action in DOOR_ACTIONS:
             door = mode.doors.get(i)
             if door is None:
                 continue

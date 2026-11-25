@@ -204,7 +204,7 @@ class BenchRunner(Actor):
     """Runs one step of the benchmarks per frame: a benchmark (its three runs), or one frame of the frame
     comparison. It ticks after everything else in the frame, as editor Python runs after the world's tick."""
 
-    stage: str
+    stage: str = "start"
     mode: DoomHangarMode
     map_name: str
     seed: int
@@ -222,12 +222,6 @@ class BenchRunner(Actor):
     wait: int
 
     def post_init(self) -> None:
-        self.stage = "start"
-        self.job = 0
-        self.run = 0
-        self.frame = 0
-        self.wait = 0
-        self.runs = 0
         Actor.SetTickGroup(self, ETickingGroup.TG_PostUpdateWork)
         Actor.SetTickableWhenPaused(self, True)
 

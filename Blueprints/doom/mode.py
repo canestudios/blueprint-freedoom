@@ -41,22 +41,13 @@ class DoomHangarMode(LevelRuntime):
     advance_timer: float
     ending_timer: float
     enemies: list[DoomDemon]
-    cleanup_tick: int
+    cleanup_tick: int = -1
     sound_targets: dict[int, Actor]
     sound_graph: dict[int, NoiseList]
     portals: dict[int, PortalList]
     route_cache: dict[int, RoutePath]
 
-    def post_init(self) -> None:
-        # The engine may tick the mode (and other actors may query it) before begin_play has loaded
-        # the map.
-        self.loaded_map = False
-        self.positioned = False
-        self.menu = "main"
-        self.networked = False
-        self.advance_timer = 0.0
-        self.ending_timer = 0.0
-        self.cleanup_tick = -1
+    menu = "main"
 
     def end_play(self, reason: EEndPlayReason) -> None:
         clear_cache()

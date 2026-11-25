@@ -31,18 +31,8 @@ class DoomMarine(Character):
     flipped: bool
     clock: float
     death_clock: float
-    sprite_shown: bool
+    sprite_shown: bool = True
     noclip_applied: bool
-
-    def post_init(self) -> None:
-        self.frame = ""
-        self.view_stem = ""
-        self.view_rotation = 0
-        self.flipped = False
-        self.clock = 0.0
-        self.death_clock = 0.0
-        self.sprite_shown = True
-        self.noclip_applied = False
 
     def doom_state(self) -> DoomPlayerState:
         """This marine's DoomPlayerState (None until the engine has assigned it)."""
@@ -148,16 +138,10 @@ class DoomMarine(Character):
 class DoomController(PlayerController):
     """Reads this machine's input. A client asks the server to act (the `to_server_*` calls)."""
 
-    yaw: float
+    yaw: float = -90.0
     automated: bool
     sent_fire: bool
     sent_run: bool
-
-    def post_init(self) -> None:
-        self.yaw = -90.0
-        self.automated = False
-        self.sent_fire = False
-        self.sent_run = False
 
     def begin_play(self) -> None:
         self.bShowMouseCursor = False

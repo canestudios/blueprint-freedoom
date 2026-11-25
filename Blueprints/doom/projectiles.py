@@ -15,7 +15,7 @@ class DoomProjectile(DoomSprite):
     shooter: Actor
     friendly: bool
     age: float
-    stage: str
+    stage: str = "flight"
     sprayed: bool
     speed: float
     damage: int
@@ -24,16 +24,7 @@ class DoomProjectile(DoomSprite):
     family: str
     configured: bool
 
-    def post_init(self) -> None:
-        super().post_init()
-        self.ticks = True
-        self.dx = 1.0
-        self.shooter = None
-        self.friendly = False
-        self.age = 0.0
-        self.stage = "flight"
-        self.sprayed = False
-        self.configured = False
+    ticks = True
 
     def show(self, key: str, flipped: bool = False) -> None:
         mode = mode_now()

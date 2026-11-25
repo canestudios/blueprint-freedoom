@@ -34,12 +34,8 @@ class NetCheckRunner(Actor):
     """One step of the check per frame, in whichever world the game is in."""
 
     check_role: str
-    since: float
+    since: float = -1.0
     joined: bool
-
-    def post_init(self) -> None:
-        self.since = -1.0
-        self.joined = False
 
     def begin_play(self) -> None:
         self.check_role = option(KismetSystemLibrary.GetCommandLine(), "NetCheck")

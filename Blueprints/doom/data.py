@@ -399,7 +399,7 @@ class PanelSpot(Struct):
 class MoverRef(Struct):
     """One moving sector of `geometry.mover_order` (Python's (kind, index) tuple)."""
 
-    kind: str  # door, floor or ceiling
+    kind: Name  # door, floor or ceiling
     index: int
 
 
@@ -463,7 +463,7 @@ class DoorState(Struct):
 
 
 class MoverState(Struct):
-    kind: str
+    kind: Name
     speed: float
     target: float
     offset: float

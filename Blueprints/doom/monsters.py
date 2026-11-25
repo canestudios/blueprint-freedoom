@@ -55,14 +55,14 @@ class DoomDemon(Character):
     # (`facing_rep`) that a client's `facing` reads; one replicated variable does both here.
     facing: float = replicated(0.0)
     dead: bool = rep_notify(False, "on_dead")
-    prefix: str
-    thing_id: int
+    prefix: str = "POSS"
+    thing_id: int = -1
     spawn_x: float
     spawn_y: float
     spawn_z: float
-    spawn_health: int
-    health: int
-    attack_sound: str
+    spawn_health: int = 20
+    health: int = 20
+    attack_sound: str = "DSPISTOL"
     frame: str
     view_key: str
     view_rotation: int
@@ -70,7 +70,7 @@ class DoomDemon(Character):
     clock: float
     flags: int
     ambush: bool  # Thing flag 8 ("deaf"): sound alone only wakes it when it can see the target.
-    reactiontime: int
+    reactiontime: int = 8
     leg: float  # seconds left of the current walk; a ranged attacker decides whether to fire when it ends
     provoked: bool  # hurt into pain: fires back at its next chance
     winded: bool  # fired at its last think: the next one only walks
@@ -83,26 +83,15 @@ class DoomDemon(Character):
     anim_time: float
     gibbed: bool  # crushed corpse: POL5 (the pool of gibs), no longer in the way
     fired: bool
-    action_event: int
+    action_event: int = -1
     charge_time: float
     charge_direction: Vector
     target: DoomDemon
     grudge: float
 
     def post_init(self) -> None:
-        self.type_id = 3004
-        self.prefix = "POSS"
-        self.thing_id = -1
-        self.spawn_health = 20
-        self.health = 20
-        self.attack_sound = "DSPISTOL"
-        self.frame = ""
-        self.view_key = ""
-        self.reactiontime = 8
-        self.leg = 0.0
         self.chase_clock = rng.random() * 4 * TIC  # Stagger the monsters' first think.
         self.look_clock = rng.randint(1, 10) * TIC  # sleepers do not all look up on the same tic
-        self.action_event = -1
         SceneComponent.SetMobility(self.sprite, EComponentMobility.Movable)
         PrimitiveComponent.SetCollisionEnabled(self.sprite, ECollisionEnabled.NoCollision)
         CapsuleComponent.SetCapsuleSize(self.CapsuleComponent, 36.0, 56.0, True)

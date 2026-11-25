@@ -154,6 +154,22 @@ async def ensure_members():
         for name in item["functions"]:
             if BEL.find_graph(bp, name) is None:
                 BEL.add_function_graph(bp, name)
+        # Methods that are no longer functions: written into the event graph, or `post_init`, which is the
+        # construction script itself. The graphs that called them are emptied first (the build writes them again;
+        # the remote calls' events are pasted again by their phase): a write refuses a node calling a function
+        # that is gone.
+        if any(BEL.find_graph(bp, name) is not None for name in item.get("remove", [])):
+            for graph in (BEL.find_event_graph(bp), BEL.find_graph(bp, "UserConstructionScript")):
+                if graph is None:
+                    continue
+                editor = unreal.BlueprintGraphEditor.get_graph_editor(graph)
+                nodes = [n for n in editor.list_all_nodes() if n.get_class().get_name() != "K2Node_FunctionEntry"]
+                if nodes:
+                    editor.remove_nodes(nodes)
+        for name in item.get("remove", []):
+            if name not in item["functions"] and BEL.find_graph(bp, name) is not None:
+                BEL.remove_function_graph(bp, name)
+                report["done"].append("removed " + item["path"] + "." + name + "()")
         BEL.compile_blueprint(bp)
         await asyncio.sleep(0)
 

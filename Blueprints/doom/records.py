@@ -21,7 +21,7 @@ class Door(Object):
 
 class Mover(Object):
     actor: Actor
-    kind: str  # floor, lift or perpetual
+    kind: Name  # floor, lift or perpetual
     speed: float
     target: float
     offset: float  # how far the floor stands from the map's height
