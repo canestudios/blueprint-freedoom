@@ -428,11 +428,10 @@ end in a network game, a client joining a game already running, and Nightmare's 
 
 On UE 5.8, a function editor Python calls runs on the calling machine with everything it calls, remote calls
 included (UE 5.9 sends a game world's remote calls over the network). So the test has the engine make the calls
-that must cross the network on its next tick (`remote` in `tests/net.py`: a deferred `KE` console command). The
-deathmatch group still fails in Play-In-Editor on 5.8: after the host's `servertravel`, the client's reconnection
-in the same process trips an engine ensure (`PackageMapClient`, a PIE instance mismatch) and the host does not
-load the new level. Two processes do: `python tests/net_shipping.py` passes, with the host's deathmatch options
-travelling in its URL.
+that must cross the network on its next tick (`remote` in `tests/net.py`: a deferred `KE` console command). During
+the deathmatch group's `servertravel`, the reconnecting client trips one of the engine's `ensureAlways` on every
+move it sends (a reference to the other PIE instance's geometry, dropped either way), and each one captures a
+callstack: the test has it reported once while the host travels.
 
 The screens need a renderer, which the test editor does not have:
 
