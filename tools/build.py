@@ -4,7 +4,9 @@
     python tools/build.py --check    translate only (no editor needed once tools/api_cache.json is filled)
     python tools/build.py --all      rewrite every function, changed or not
 
-The editor must be serving MCP (python tools/ue_mcp.py start).
+The editor must be serving MCP (python tools/ue_mcp.py start) and be UE 5.9, whose Blueprint toolsets write the
+graphs: on main (UE 5.8) only --check runs; the assets are built on experiment/wasm and converted
+(tools/downgrade/README.md).
 """
 
 from __future__ import annotations
@@ -523,6 +525,12 @@ def main(argv: list[str]) -> int:
                          if state.get(f"signature {item['path']}.{name}") != digest]
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
     client = Client(timeout=3600)  # a phase of a full rebuild can take more than ten minutes
+    # The graphs are written with UE 5.9's Blueprint toolsets, which UE 5.8 does not have: this branch's assets are
+    # built on experiment/wasm and converted (tools/downgrade/README.md).
+    if "BlueprintToolsets" not in client.tool("list_toolsets", {}):
+        print("this editor has no BlueprintToolsets (UE 5.9): build on experiment/wasm, then convert the assets with "
+              "tools/downgrade/convert.py")
+        return 1
     # Assets cannot be rebuilt while a Play-In-Editor session uses them.
     client.python(STOP_PLAY)
     failed = False

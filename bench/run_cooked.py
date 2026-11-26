@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-ENGINE = Path(os.environ.get("UE_ROOT", r"C:\Program Files\Epic Games\UE_5.9"))
+ENGINE = Path(os.environ.get("UE_ROOT", r"C:\Program Files\Epic Games\UE_5.8"))
 OUT = REPO / "Saved" / "bench"
 TAG = "DOOMBENCH "
 # What a Blueprint prints when it goes wrong at run time (as in tests/smoke.py).
@@ -63,6 +63,7 @@ def stale(build: Build) -> bool:
 
 def package(build: Build) -> int:
     log = OUT / f"package-{build.config.lower()}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
     command = [
         str(ENGINE / "Engine" / "Build" / "BatchFiles" / "RunUAT.bat"), "BuildCookRun",
         f"-project={REPO / 'BlueprintDoom.uproject'}", "-noP4", "-platform=Win64", f"-clientconfig={build.config}",

@@ -56,6 +56,31 @@ def call(obj, name, *args):
     return obj.call_method(name, args=tuple(args)) if args else obj.call_method(name)
 
 
+def remote(world, obj, name, *args):
+    """call(obj, name, *args), run by the engine on its next tick. UE 5.8 runs every function editor Python calls,
+    and all it calls in turn, on this machine: a remote call made from here (a client's to_server_*, a server's
+    owner_* or ClientTravel) would never cross the network. A console command the engine defers is outside that
+    rule; `KE` calls a function by name with its arguments as text."""
+    words = []
+    for arg in args:
+        if isinstance(arg, bool):
+            words.append("true" if arg else "false")
+        elif isinstance(arg, unreal.Object):
+            words.append(arg.get_path_name())
+        elif isinstance(arg, str):
+            words.append('"' + arg + '"')
+        else:
+            words.append(repr(arg))
+    path = obj if isinstance(obj, str) else obj.get_path_name()
+    unreal.SystemLibrary.execute_console_command(world, " ".join(["DEFER KE", path, name, *words]))
+
+
+def console_command(world, command):
+    """A console command in `world`, run by the engine on its next tick (see remote)."""
+    # Editor Python gives a function library's default object as its class: it is named by its path.
+    remote(world, "/Script/Engine.Default__KismetSystemLibrary", "ExecuteConsoleCommand", world, command, None)
+
+
 def lib(name):
     return unreal.get_default_object(load(name))
 
@@ -150,10 +175,10 @@ if les.is_in_play_in_editor():
         await asyncio.sleep(0.05)
         if not les.is_in_play_in_editor():
             break
-settings = unreal.get_default_object(unreal.LevelEditorPlaySettings)
-put(settings, "play_net_mode", unreal.PlayNetMode.PIE_LISTEN_SERVER)
-put(settings, "play_number_of_clients", 2)
-put(settings, "run_under_one_process", True)
+# UE 5.8's editor Python has no type for the play settings: they are set through the engine's JSON reader.
+unreal.ToolsetLibrary.set_object_properties(
+    unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings"),
+    '{"PlayNetMode": "PIE_ListenServer", "PlayNumberOfClients": 2, "RunUnderOneProcess": true}')
 les.editor_request_begin_play()
 for _ in range(1200):
     await asyncio.sleep(0.05)
@@ -166,7 +191,7 @@ for _ in range(1200):
 if OPTIONS and server is not None:
     # An in-process Play-In-Editor server takes no URL options (the play settings' server game options are for a
     # server in its own process): the host travels to the map with them, as `servertravel` does in a game.
-    unreal.SystemLibrary.execute_console_command(server, "servertravel /Engine/Maps/Entry" + OPTIONS)
+    console_command(server, "servertravel /Engine/Maps/Entry" + OPTIONS)
     for _ in range(1200):
         await asyncio.sleep(0.05)
         server, client = worlds()
@@ -297,7 +322,8 @@ for e in get(mode, "enemies"):
         sx, sy = ex + 120 * math.cos(math.radians(degrees)), ey + 120 * math.sin(math.radians(degrees))
         if call(mode, "sector_at", sx, sy) != call(mode, "sector_at", ex, ey):
             continue
-        call(mode, "warp", smarine, sx, sy, degrees + 180.0)
+        # From the engine's tick, so that warp's owner_warp reaches the client (see remote).
+        remote(server, mode, "warp", smarine, sx, sy, degrees + 180.0)
         await frames(server, 2)
         if call(e, "sees", smarine):
             target = e
@@ -318,10 +344,10 @@ if check("a monster in front of the client's marine", target is not None):
     direction = (target.get_actor_location() - cmarine.get_actor_location())
     direction = direction / direction.length()
     for _ in range(3):
-        call(ccontroller, "to_server_aim", direction.x, direction.y, direction.z)
-        call(ccontroller, "to_server_fire", True)
+        remote(client, ccontroller, "to_server_aim", direction.x, direction.y, direction.z)
+        remote(client, ccontroller, "to_server_fire", True)
         await frames(client, 20)
-        call(ccontroller, "to_server_fire", False)
+        remote(client, ccontroller, "to_server_fire", False)
         await frames(client, 20)
     check("the server spent the client's bullets", get(sps, "bullets") < bullets, (bullets, get(sps, "bullets")))
     check("the client's shot hurts the monster on the server", get(target, "health") < health,
@@ -334,10 +360,10 @@ if check("a monster in front of the client's marine", target is not None):
     for _ in range(3):
         if get(target, "dead"):
             break
-        call(ccontroller, "to_server_aim", direction.x, direction.y, direction.z)
-        call(ccontroller, "to_server_fire", True)
+        remote(client, ccontroller, "to_server_aim", direction.x, direction.y, direction.z)
+        remote(client, ccontroller, "to_server_fire", True)
         await frames(client, 20)
-        call(ccontroller, "to_server_fire", False)
+        remote(client, ccontroller, "to_server_fire", False)
         await frames(client, 20)
     check("the client's shot kills the monster", get(target, "dead"))
     check("the kill is credited to the client's marine", get(sps, "kills") == 1, get(sps, "kills"))
@@ -351,17 +377,20 @@ STEPS["coop"].append(("cheat", '''
 # A client's cheat goes to the server (to_server_cheat) and the answer back (owner_console); IDCLEV is the host's.
 ccontroller = unreal.GameplayStatics.get_player_controller(client, 0)
 cps = call(ccontroller, "doom_state")
-answer = libcall("console", "execute", client, cgs, "iddqd", ccontroller)
-check("a client's cheat is sent, not run there", answer == "", answer)
+sps = [ps for ps in every(server, "DoomPlayerState") if get(ps, "start_index") == get(cps, "start_index")][0]
+# The console runs from the engine's tick (remote), so that its remote call reaches the server.
+remote(client, lib("console"), "execute", cgs, "iddqd", ccontroller, client)
+ok = await until(server, lambda: get(sps, "god_mode"), 2)
+check("a client's cheat is sent: the server runs it", ok)
 ok = await until(client, lambda: get(cps, "god_mode"), 2)
 check("IDDQD from the client works on the server and replicates", ok)
 lines = list(get(cgs, "console_lines"))
 check("the server answers in the client's console", lines and lines[-1] == "GOD MODE ON", lines[-3:])
-libcall("console", "execute", client, cgs, "idclev12", ccontroller)
+remote(client, lib("console"), "execute", cgs, "idclev12", ccontroller, client)
 await frames(client, 30)
 lines = list(get(cgs, "console_lines"))
 check("only the host changes the map", lines and lines[-1] == "ONLY THE HOST CAN CHANGE THE MAP", lines[-2:])
-libcall("console", "execute", client, cgs, "iddqd", ccontroller)
+remote(client, lib("console"), "execute", cgs, "iddqd", ccontroller, client)
 await until(client, lambda: not get(cps, "god_mode"), 2)
 '''))
 
@@ -471,9 +500,9 @@ if les.is_in_play_in_editor():
         await asyncio.sleep(0.05)
         if not les.is_in_play_in_editor():
             break
-settings = unreal.get_default_object(unreal.LevelEditorPlaySettings)
-put(settings, "play_net_mode", unreal.PlayNetMode.PIE_STANDALONE)
-put(settings, "play_number_of_clients", 1)
+unreal.ToolsetLibrary.set_object_properties(
+    unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings"),
+    '{"PlayNetMode": "PIE_Standalone", "PlayNumberOfClients": 1}')
 check("the session ends", not les.is_in_play_in_editor())
 '''
 

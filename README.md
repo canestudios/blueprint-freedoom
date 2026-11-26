@@ -1,8 +1,11 @@
 # Doom on Blueprints
 
 The Blueprint twin of [unrealpy-freedoom](https://github.com/canestudios/unrealpy-freedoom): the same game,
-function by function and with the same names, written as Unreal Engine 5.9 Blueprints instead of Python. It
+function by function and with the same names, written as Unreal Engine Blueprints instead of Python. It
 exists to measure one thing: how fast the same logic runs in each language.
+
+`main` is a UE 5.8 project. The Blueprints are generated with UE 5.9 on the `experiment/wasm` branch and
+converted for 5.8 ([Build](#build)).
 
 This project is Blueprint-only: no C++ module, no UnrealPy. **It ships no Doom data**; the data set is imported
 in unrealpy-freedoom and brought over (below).
@@ -28,7 +31,8 @@ Both games run the same functions on the same inputs, and every result matches (
 otherwise). Every side is a Shipping build: the Python game packaged with UnrealPy's defaults (its modules as
 bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged,
 its graphs written the way Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms)). UnrealPy is
-cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. Measured on a laptop with a
+cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths, and the engine is UE 5.9 (the
+`experiment/wasm` branch); `main` on UE 5.8 has not been measured yet. Measured on a laptop with a
 13th Gen Intel Core i7-13650HX (14 cores, 20 threads) and 64 GB of DDR5-4800 RAM; nothing is drawn, so no GPU
 takes part. What the numbers say:
 
@@ -181,7 +185,8 @@ What the editor shows:
 
 The translator writes the graphs in Epic's Graph DSL (the `BlueprintToolsets` plugin) and applies them through
 the editor's MCP server (`ModelContextProtocol` plugin); the generated DSL of every function is kept in
-`Saved/pybp/dsl` for reading. `.uasset` files are committed so the project opens without a build.
+`Saved/pybp/dsl` for reading. `.uasset` files are committed so the project opens without a build. The Graph DSL
+comes with UE 5.9, so the translator runs on `experiment/wasm`, and `main`'s assets are converted from there.
 
 Where Blueprints cannot follow Python, the port does the nearest thing:
 
@@ -252,7 +257,7 @@ the game mode reads them (`net.host_options`), so it works in every build, Shipp
 In the editor or a Development package, the engine's own URLs on the command line do the same:
 
 ```powershell
-$ue = "C:\Program Files\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe"
+$ue = "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe"
 # the host: a listen server on the default map (UDP port 7777), with its options
 & $ue "$PWD\BlueprintDoom.uproject" "/Engine/Maps/Entry?listen?match=deathmatch?fraglimit=10" -game -windowed -ResX=1280 -ResY=720
 # every other player: the host's address as the map
@@ -333,21 +338,38 @@ cannot read a PNG, so `tools/bake.py` measures it the same way and keeps it in t
 
 ## Requirements
 
-- Unreal Engine 5.9 (Windows), launcher install.
-- A checkout of unrealpy-freedoom next to this one, with the Freedoom data set imported (its README, "Import").
+- Unreal Engine 5.8 (Windows), launcher install.
+- A checkout of unrealpy-freedoom next to this one, with the Freedoom data set imported by UE 5.8 (its README,
+  "Import"): its assets must be ones UE 5.8 can load.
 - Python 3.11+ for the tools (standard library only).
+- To change the Blueprints: UE 5.9 as well, and Visual Studio (see below).
 
 ## Build
 
+The Blueprint assets are committed. Bring the data set in once:
+
 ```powershell
 python tools/ue_mcp.py start     # a headless editor serving MCP on http://127.0.0.1:8000/mcp
-python tools/build.py            # translate Blueprints/doom and create/compile the assets (only what changed)
 python tools/bake.py freedoom1   # copy the imported data set and bake its maps (once per data set)
 python tools/ue_mcp.py stop
 ```
 
-`python tools/build.py --check` translates without an editor (engine node pins are cached in
-`tools/api_cache.json`); `--all` rewrites every function.
+`tools/ue_mcp.py` runs editor Python through the project's own MCP tool (`Content/Python/doom_tools.py`), since
+UE 5.8's toolsets run Python only in a sandbox.
+
+### Changing the Blueprints
+
+`tools/build.py` writes the graphs with UE 5.9's Blueprint toolsets, so it runs on `experiment/wasm`; on `main`,
+`python tools/build.py --check` still translates without an editor (engine node pins are cached in
+`tools/api_cache.json`). Change `Blueprints/doom` on both branches, build on `experiment/wasm`
+(`python tools/build.py`, `--all` rewrites every function), then convert its assets here:
+
+```powershell
+python tools/downgrade/convert.py --source C:\path\to\blueprint-freedoom-experiment
+```
+
+UE 5.8 cannot load assets saved by 5.9, so the converter rebuilds each struct and Blueprint in 5.8 from a text
+export made in 5.9, and checks that the result matches its source ([tools/downgrade](tools/downgrade/README.md)).
 
 The project's default game mode, `DoomGame`, starts E1M1: press Play in the editor.
 
@@ -357,8 +379,9 @@ The launcher engine packages the project with its precompiled `UnrealGame`, comp
 project's code plugins for a game target are exactly the engine's default ones (UnrealBuildTool,
 `RequiresTempTargetForCodePlugin` in `NativeProjects.cs`; otherwise it wants a code target built for the project).
 Hence, in `BlueprintDoom.uproject`: the engine plugins that are on by default stay on (no
-`DisableEnginePluginsByDefault`), no plugin outside that set is enabled, and `ModelContextProtocol` and `Cascade`,
-which are on by default and have runtime modules, are not limited to the editor target. `Fab` is turned off: it is
+`DisableEnginePluginsByDefault`), no plugin outside that set is enabled for the game, and `Cascade`, which is on by
+default and has runtime modules, is not limited to the editor target. `ModelContextProtocol` also has runtime
+modules but is off by default in UE 5.8, so it is enabled for the editor target only. `Fab` is turned off: it is
 on by default, but its module is missing from the launcher install, which fails the cook (it is editor-only, so the
 rule does not see it).
 
@@ -402,6 +425,14 @@ on both machines with the frag matrix on the client. Not covered: two processes 
 Editor runs both in one process, through the engine's net driver all the same), input from keys (the remote
 calls are called as the controller's tick calls them), altdeath's item respawn, the time limit, the episode's
 end in a network game, a client joining a game already running, and Nightmare's respawns.
+
+On UE 5.8, a function editor Python calls runs on the calling machine with everything it calls, remote calls
+included (UE 5.9 sends a game world's remote calls over the network). So the test has the engine make the calls
+that must cross the network on its next tick (`remote` in `tests/net.py`: a deferred `KE` console command). The
+deathmatch group still fails in Play-In-Editor on 5.8: after the host's `servertravel`, the client's reconnection
+in the same process trips an engine ensure (`PackageMapClient`, a PIE instance mismatch) and the host does not
+load the new level. Two processes do: `python tests/net_shipping.py` passes, with the host's deathmatch options
+travelling in its URL.
 
 The screens need a renderer, which the test editor does not have:
 
