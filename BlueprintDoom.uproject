@@ -1,22 +1,21 @@
 {
   "FileVersion": 3,
-  "EngineAssociation": "5.9",
+  "EngineAssociation": "5.8",
   "Category": "",
   "Description": "Doom rebuilt as Blueprint gameplay: the Blueprint twin of unrealpy-freedoom, for benchmarks.",
   "Plugins": [
     { "Name": "ProceduralMeshComponent", "Enabled": true },
     { "Name": "EnhancedInput", "Enabled": true },
     { "Name": "ACLPlugin", "Enabled": true },
-    { "Name": "OnlineSubsystemUtils", "Enabled": true, "PlatformDenyList": [ "Wasm" ] },
+    { "Name": "OnlineSubsystemUtils", "Enabled": true },
     { "Name": "WindowsDeviceProfileSelector", "Enabled": true, "PlatformAllowList": [ "Win64" ] },
     { "Name": "LinuxDeviceProfileSelector", "Enabled": true, "PlatformAllowList": [ "Linux", "LinuxArm64" ] },
     { "Name": "EditorScriptingUtilities", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "ContentBrowserAssetDataSource", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "Cascade", "Enabled": true },
     { "Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": [ "Editor" ] },
-    { "Name": "ModelContextProtocol", "Enabled": true },
+    { "Name": "ModelContextProtocol", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "ToolsetRegistry", "Enabled": true, "TargetAllowList": [ "Editor" ] },
-    { "Name": "BlueprintToolsets", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "EditorToolset", "Enabled": true, "TargetAllowList": [ "Editor" ] },
     { "Name": "Fab", "Enabled": false }
   ]

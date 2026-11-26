@@ -149,9 +149,10 @@ if les.is_in_play_in_editor():
         if not les.is_in_play_in_editor():
             break
 # The single-player game: one player, no network (tests/net.py changes these play settings, which the editor keeps).
-settings = unreal.get_default_object(unreal.LevelEditorPlaySettings)
-settings.set_editor_property("play_net_mode", unreal.PlayNetMode.PIE_STANDALONE)
-settings.set_editor_property("play_number_of_clients", 1)
+# UE 5.8's editor Python has no type for the play settings: they are set through the engine's JSON reader.
+unreal.ToolsetLibrary.set_object_properties(
+    unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings"),
+    '{"PlayNetMode": "PIE_Standalone", "PlayNumberOfClients": 1}')
 les.editor_request_begin_play()
 for _ in range(600):
     await asyncio.sleep(0.05)

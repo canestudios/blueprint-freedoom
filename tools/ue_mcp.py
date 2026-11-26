@@ -25,8 +25,9 @@ from typing import Any
 URL = os.environ.get("UE_MCP_URL", "http://127.0.0.1:8000/mcp")
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "BlueprintDoom.uproject"
-ENGINE = Path(os.environ.get("UE_ROOT", r"C:\Program Files\Epic Games\UE_5.9"))
-PYTHON_TOOLSET = "editor_toolset.toolsets.python_scripting.PythonScriptingTools"
+ENGINE = Path(os.environ.get("UE_ROOT", r"C:\Program Files\Epic Games\UE_5.8"))
+# Content/Python/doom_tools.py: UE 5.8's own toolsets run Python only in a sandbox without `unreal`.
+PYTHON_TOOLSET = "doom_tools.PythonTools"
 
 
 class McpError(RuntimeError):
@@ -107,7 +108,7 @@ class Client:
 
     def python(self, code: str) -> Any:
         """Run editor Python (the `unreal` module); returns what the tool reports."""
-        return self.call(PYTHON_TOOLSET, "execute_python", script={"content": code, "language": "Python"})
+        return self.call(PYTHON_TOOLSET, "execute_python", code=code)
 
 
 def is_up() -> bool:

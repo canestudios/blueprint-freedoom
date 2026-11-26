@@ -28,9 +28,10 @@ settings = unreal.get_default_object(unreal.GameMapsSettings)
 settings.set_editor_property("game_instance_class", unreal.SoftClassPath("/Game/DoomBP/DoomGlobals.DoomGlobals_C"))
 # A single-player session, whatever tests/net.py or the editor's own settings left (a network game never pauses
 # for its menus, and the frame comparison relies on the title menu holding the game).
-play = unreal.get_default_object(unreal.LevelEditorPlaySettings)
-play.set_editor_property("play_net_mode", unreal.PlayNetMode.PIE_STANDALONE)
-play.set_editor_property("play_number_of_clients", 1)
+# UE 5.8's editor Python has no type for the play settings: they are set through the engine's JSON reader.
+unreal.ToolsetLibrary.set_object_properties(
+    unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings"),
+    '{"PlayNetMode": "PIE_Standalone", "PlayNumberOfClients": 1}')
 les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
 ues = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
 if not les.is_in_play_in_editor():

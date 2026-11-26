@@ -130,47 +130,25 @@ import json
 with open(FILE, encoding="utf-8") as handle:
     jobs = json.load(handle)
 EAL = unreal.EditorAssetLibrary
-types = {}
-
-
-def struct_value(item, name):
-    """A struct of the sources made from its JSON object; {"X", "Y"} is a Vector2D."""
-    if set(item) == {"X", "Y"}:
-        return unreal.Vector2D(item["X"], item["Y"])
-    if name not in types:
-        uds = unreal.load_object(None, "/Game/DoomBP/structs/" + name + "." + name)
-        types[name] = unreal.get_type_from_struct(uds)
-    made = types[name]()
-    for key, field in item.items():
-        if isinstance(field, list) and field and isinstance(field[0], dict):
-            field = [struct_value(v, "") for v in field]
-        made.set_editor_property(key, field)
-    return made
-
 
 done = []
 for job in jobs:
     path = job["folder"] + "/" + job["name"]
     if not EAL.does_asset_exist(path):
-        cls = unreal.load_object(None, job["class"])
-        await call_tool("EditorToolset.DataAssetToolset.Create", folderPath=job["folder"], assetName=job["name"],
-                        assetType={"refPath": cls.get_path_name()})
-    ref = {"refPath": path + "." + job["name"]}
+        factory = unreal.DataAssetFactory()
+        factory.set_editor_property("data_asset_class", unreal.load_object(None, job["class"]))
+        unreal.AssetToolsHelpers.get_asset_tools().create_asset(job["name"], job["folder"], None, factory)
+    asset = unreal.load_asset(path)
     with open(job["values"], encoding="utf-8") as handle:
         values = handle.read()
-    if job.get("structs"):
-        # Set from editor Python: the object tool takes minutes for a large map.
-        asset = unreal.load_asset(path)
-        for key, field in json.loads(values).items():
-            kind = job["structs"].get(key, "")
-            if isinstance(field, list) and field and isinstance(field[0], dict):
-                field = [struct_value(v, kind) for v in field]
-            elif isinstance(field, dict) and kind:
-                field = {k: struct_value(v, kind) for k, v in field.items()}
-            asset.set_editor_property(key, field)
-            await asyncio.sleep(0)
-    else:
-        await call_tool("EditorToolset.ObjectToolset.SetProperties", instance=ref, values=values)
+    # The engine reads the JSON into the properties, structs of the sources included (editor Python in 5.8 cannot
+    # make a value of a Blueprint struct).
+    if not unreal.ToolsetLibrary.set_object_properties(asset, values):
+        raise RuntimeError("could not set the properties of " + path)
+    lengths = {key: len(field) for key, field in json.loads(values).items() if isinstance(field, (list, dict))}
+    for key, length in lengths.items():
+        if len(asset.get_editor_property(key)) != length:
+            raise RuntimeError(path + "." + key + ": " + str(len(asset.get_editor_property(key))) + " of " + str(length))
     EAL.save_asset(path, only_if_is_dirty=False)
     done.append(job["name"])
     await asyncio.sleep(0)
