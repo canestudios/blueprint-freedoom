@@ -62,7 +62,7 @@ UNTYPED = {"wad"}
 # typing_extensions 4.16.0 with annotations that hold under annotation typing (typed, 4.16.0's own import raises
 # TypeError): branch cython-annotation-typing-4.16.0 of canestudios' fork, version 4.16.0+cython.1.
 TYPING_EXTENSIONS_FORK = ("https://github.com/canestudios/typing_extensions",
-                          "7ec0546de713865eb4391a66a4b5c548d51ba274")
+                          "598c0e77838b785ec7ddbbecc5e7a2a6fe6f4962")
 
 
 def link(path: Path, target: Path) -> None:
