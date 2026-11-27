@@ -88,7 +88,7 @@ def missing_settings() -> list[str]:
             if KismetSystemLibrary.GetConsoleVariableIntValue(setting.cvar) != setting.value:
                 _problems.append(setting.label)
         if not _problems and not _assets_ready():
-            _problems.append("lit materials (run doom.importer:main in the editor)")
+            _problems.append("lit materials (import the selected WAD in the editor)")
         _problems_ready = True
     return list(_problems)
 
