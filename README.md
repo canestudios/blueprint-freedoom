@@ -14,35 +14,35 @@ in unrealpy-freedoom and brought over (below).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/frame-dark.svg">
-  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.67 ms (1.3 times faster than UnrealPy), UnrealPy 0.85 ms, Blueprints 1.16 ms (1.4 times slower).">
+  <img src="docs/bench/frame-light.svg" width="800" alt="One frame of game logic with 29 monsters hunting, Shipping builds: UnrealPy Native 0.68 ms (1.3 times faster than UnrealPy), UnrealPy 0.88 ms, Blueprints 1.18 ms (1.3 times slower).">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/functions-dark.svg">
-  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 50 of the 58 functions, 52 with Native modules. Blueprint time over UnrealPy time, median per kind of work: animation and sprites 5.6 times, scans over the map 4.5, network and lit mode 4.3, bare loops 4.2, menus, console and saves 3.2, level setup 3.0, level queries 2.4, monster AI 1.2, calls into the engine 1.1, player state 0.55.">
+  <img src="docs/bench/functions-light.svg" width="800" alt="UnrealPy is faster in 50 of the 58 functions, 52 with Native modules. Blueprint time over UnrealPy time, median per kind of work: animation and sprites 5.5 times, bare loops 4.4, scans over the map 4.3, network and lit mode 4.1, menus, console and saves 3.3, level setup 2.9, level queries 2.5, monster AI 1.2, calls into the engine 1.2, player state 0.52.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/native-dark.svg">
-  <img src="docs/bench/native-light.svg" width="800" alt="Native modules make the same Python 1.3 times faster on a whole frame. Median gain per kind of work: animation and sprites 2.1 times, network and lit mode 1.7, bare loops 1.5, monster AI 1.5, level queries 1.4, menus, console and saves 1.4, scans over the map 1.3, level setup 1.3, player state 1.2, calls into the engine 1.2.">
+  <img src="docs/bench/native-light.svg" width="800" alt="Native modules make the same Python 1.3 times faster on a whole frame. Median gain per kind of work: animation and sprites 1.9 times, network and lit mode 1.8, bare loops 1.6, level queries 1.5, monster AI 1.4, scans over the map 1.4, level setup 1.4, menus, console and saves 1.3, calls into the engine 1.3, player state 1.2.">
 </picture>
 
 Both games run the same functions on the same inputs, and every result matches (the benchmark fails
 otherwise). Every side is a Shipping build: the Python game packaged with UnrealPy's defaults (its modules as
 bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged,
-its graphs written the way Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms)). UnrealPy is
-cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths, and the engine is UE 5.9 (the
-`experiment/wasm` branch); `main` on UE 5.8 has not been measured yet. Measured on a laptop with a
-13th Gen Intel Core i7-13650HX (14 cores, 20 threads) and 64 GB of DDR5-4800 RAM; nothing is drawn, so no GPU
-takes part. What the numbers say:
+its graphs written the way Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms)). The engine
+is UE 5.8 and UnrealPy its UE 5.8 build from cogitator's `t3/unrealpy-multiple-python-versions` at 6560d27.
+Measured on a laptop with a 13th Gen Intel Core i7-13650HX (14 cores, 20 threads) and 64 GB of DDR5-4800 RAM;
+nothing is drawn, so no GPU takes part. On UE 5.9 (`experiment/wasm`, UnrealPy from cogitator's `feat/wasm`) the
+[same benchmark](bench/results/2026-11-25-shipping.md) gave 0.85, 0.67 and 1.16 ms a frame. What the numbers say:
 
-- **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.85 ms in
-  UnrealPy and 1.16 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
-  pathfinding, string work, plain loops) takes 2× to 8× longer as Blueprints: `weapon_frame` 7.9×,
-  `targets` 7.5×, `secret_total` 7.0×, `find_sprite_view` 6.1×, `state_frame` 4.8×, `route` 2.2×.
+- **Game logic runs faster in UnrealPy.** A whole frame of the game, every monster hunting, takes 0.88 ms in
+  UnrealPy and 1.18 ms as Blueprints. Work that stays inside the game's own code (map scans, animation tables,
+  pathfinding, string work, plain loops) takes 2× to 8× longer as Blueprints: `weapon_frame` 7.4×,
+  `targets` 7.3×, `secret_total` 6.9×, `find_sprite_view` 6.2×, `state_frame` 4.5×, `route` 2.4×.
 - **Native Modules make the same Python faster again, unchanged.** Compiled with Cython, the frame takes
-  0.67 ms, 1.7× faster than the Blueprints, and UnrealPy wins 52 of the 58 functions. Pure Python gains
-  most (`state_frame` 2.5×, `targets` 2.1×), code that calls the engine least (`ray` 1.02×).
+  0.68 ms, 1.7× faster than the Blueprints, and UnrealPy wins 52 of the 58 functions. Pure Python gains
+  most (`state_frame` 2.4×, `targets` 2.1×), code that calls the engine least (`ray` 1.03×).
 - **Cython's annotation typing does not speed it up.** With every module UnrealPy can compile compiled with
   annotation typing (**Native Annotation Typing**: the game's modules, UnrealPy's `ue` package,
   `typing_extensions`), the frame takes the same time within 2% (0.73 ms against 0.71 ms untyped, measured
@@ -54,23 +54,24 @@ takes part. What the numbers say:
   of the Python game. Writing them as Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms))
   made the Blueprint frame 19% faster (1.44 ms in [the literal port](bench/results/2026-11-25-shipping-literal-port.md),
   1.23 ms after [a first pass](bench/results/2026-11-25-shipping-idiomatic1.md), 1.21 ms after
-  [a second](bench/results/2026-11-25-shipping-idiomatic2.md), 1.16 ms now) and the median function 1.18× as fast:
+  [a second](bench/results/2026-11-25-shipping-idiomatic2.md), 1.16 ms after the last, all on UE 5.9) and the median
+  function 1.18× as fast:
   `find_sprite_view` 2.7×, `targets` 2.5×, `use` 2.3×, `secret_total` 1.8×, `weapon_time` 1.7×. Reading an array
   in place pays where a loop would copy large structs: `secret_total`, a loop over the map's sectors, took 84 µs
   while it copied each sector out of the array and takes 48 µs reading it in place. What remains is the virtual
-  machine's own cost per node: the same loop still takes 7.0× as long as in bytecode Python.
+  machine's own cost per node: the same loop still takes 6.9× as long as in bytecode Python.
 - **Engine work costs about the same.** Where the time goes into the engine, both sides call the same C++:
-  `ray` 1.0×, `refresh_door` 1.0×, the level's `build` 1.1×; `aim_direction`, a fan of line traces, 0.74×
-  favours the Blueprints. Monster AI, which traces lines to the marine, is close: `sees` 0.83× and `look` 0.86×
+  `ray` 1.1×, `refresh_door` 1.0×, the level's `build` 1.1×; `aim_direction`, a fan of line traces, 0.72×
+  favours the Blueprints. Monster AI, which traces lines to the marine, is close: `sees` 0.78× and `look` 0.83×
   favour the Blueprints, `tick_awake` 1.2× UnrealPy.
 - **Blueprints win at reading and writing engine objects field by field.** Each property of an engine object
   that Python touches is a trip through UnrealPy's binding; a Blueprint reads it in place. `pickup` and `hurt`,
-  which set several replicated fields of the player state, run 1.7× and 2.0× as fast as Blueprints (1.3× and
-  1.7× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 2.1× as
-  fast as a Blueprint than in bytecode Python (1.7× against Native): Python builds each of the save's structs
+  which set several replicated fields of the player state, run 1.7× and 2.2× as fast as Blueprints (1.4× and
+  2.0× against Native). A save's `snapshot`, which fills an engine SaveGame object on both sides, runs 1.7× as
+  fast as a Blueprint than in bytecode Python (1.3× against Native): Python builds each of the save's structs
   (one per thing, door and floor) and hands them to the binding, where the port writes the fields in place.
 
-The [full report](bench/results/2026-11-25-shipping.md) has every function's times on every side;
+The [full report](bench/results/2026-11-27-shipping.md) has every function's times on every side;
 [Benchmark](#benchmark) explains how they are taken.
 
 ## Status
@@ -453,7 +454,9 @@ The same work is timed in both games: the port's Blueprint functions against the
 (unrealpy-freedoom, untouched), then whole frames of one scripted scene, in Shipping builds: the Python game in
 two packages (UnrealPy's defaults, and Native Modules) and the Blueprints in one. Every side gets the same inputs and returns a checksum of what it computed; a checksum
 that differs fails the comparison, so the benchmark is also the parity test of the port. Run it on an idle
-machine: nothing else building, cooking or playing.
+machine: nothing else building, cooking or playing. The Python game is packaged from an unrealpy-freedoom checkout
+(`--source`, the one next to this one by default) whose plugins are UnrealPy's UE 5.8 builds and whose data set
+was imported by UE 5.8.
 
 ```powershell
 python bench/run_packaged_python.py                               # UnrealPy: packages the first time, then about a minute
