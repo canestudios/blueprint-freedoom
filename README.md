@@ -4,6 +4,9 @@ The Blueprint twin of [unrealpy-freedoom](https://github.com/canestudios/unrealp
 function by function and with the same names, written as Unreal Engine 5.9 Blueprints instead of Python. It
 exists to measure one thing: how fast the same logic runs in each language.
 
+This branch, `experiment/wasm`, is the UE 5.9 project, where `tools/build.py` generates the Blueprints. `main` is a
+UE 5.8 project whose Blueprint assets are converted from this branch's (`tools/downgrade` on `main`).
+
 This project is Blueprint-only: no C++ module, no UnrealPy. **It ships no Doom data**; the data set is imported
 in unrealpy-freedoom and brought over (below).
 
