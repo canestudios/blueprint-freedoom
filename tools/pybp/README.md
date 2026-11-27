@@ -4,6 +4,10 @@
 `Python/doom`) written again in a typed subset of Python. The files are parsed with `ast`, never run;
 `tools/build.py` turns them into Blueprint assets under `/Game/DoomBP` through the editor's MCP server.
 
+`tools/build.py` writes the graphs with UE 5.9's `BlueprintToolsets` (the Graph DSL), so it runs on the
+`experiment/wasm` branch; `main` is a UE 5.8 project whose assets are converted from there
+([tools/downgrade](../downgrade/README.md)). On `main`, `python tools/build.py --check` still translates.
+
 The rule of the port: **same names, same logic, same order of steps**. A function here should read like its
 Python original with types added. Where a Blueprint cannot do what Python does, do the nearest thing and say
 so in a comment at that place.

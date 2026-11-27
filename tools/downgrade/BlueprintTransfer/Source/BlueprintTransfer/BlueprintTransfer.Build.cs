@@ -8,7 +8,7 @@ public class BlueprintTransfer : ModuleRules
 		PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
 		PrivateDependencyModuleNames.AddRange(new[]
 		{
-			"AssetRegistry", "BlueprintGraph", "Json", "Kismet", "UnrealEd",
+			"AssetRegistry", "BlueprintGraph", "Json", "UnrealEd",
 		});
 	}
 }

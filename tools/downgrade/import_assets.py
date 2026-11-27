@@ -21,7 +21,7 @@ for item in manifest["assets"]:
     with open(os.path.join(DIR, item["file"]), encoding="utf-8") as handle:
         data[item["path"]] = handle.read()
 
-report = {"problems": {}, "compile": {}}
+report = {"problems": {}, "compile": {}, "warnings": {}}
 
 
 def note(stage, path, text):
@@ -58,6 +58,9 @@ parsed = {path: json.loads(data[path]) for path in blueprints}
 made = {}
 for path in structs:
     made[path] = lib.create_struct(path)
+    if made[path] is None:
+        note("create", path, "could not create")
+structs = [path for path in structs if made[path] is not None]
 order = ordered(blueprints, lambda p: [package_of(parsed[p]["parent"])])
 for path in order:
     parent = unreal.load_object(None, parsed[path]["parent"])
@@ -83,11 +86,16 @@ for path in order:
 for path in order:
     note("defaults", path, lib.import_defaults(made[path], data[path]))
 for path in order:
-    text = lib.compile(made[path])
-    if text:
-        report["compile"][path] = text
+    lines = lib.compile(made[path]).splitlines()
+    errors = [line.removeprefix("error: ") for line in lines if line.startswith("error: ")]
+    warnings = [line.removeprefix("warning: ") for line in lines if line.startswith("warning: ")]
+    if errors:
+        report["compile"][path] = "\n".join(errors)
+    if warnings:
+        report["warnings"][path] = "\n".join(warnings)
 
-unreal.EditorAssetLibrary.save_directory(manifest["root"], only_if_is_dirty=False, recursive=True)
+if not unreal.EditorAssetLibrary.save_directory(manifest["root"], only_if_is_dirty=False, recursive=True):
+    note("save", manifest["root"], "could not save every asset")
 with open(os.path.join(DIR, "import-report.json"), "w", encoding="utf-8") as handle:
     json.dump(report, handle, indent=1)
 unreal.log("BlueprintTransfer: imported %d structs and %d Blueprints" % (len(structs), len(order)))

@@ -56,6 +56,14 @@ def call(obj, name, *args):
     return obj.call_method(name, args=tuple(args)) if args else obj.call_method(name)
 
 
+def play_settings(values):
+    """Sets the editor's play settings from JSON. UE 5.8's editor Python has no type for them; the engine's JSON
+    reader sets them all the same."""
+    settings = unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings")
+    if not unreal.ToolsetLibrary.set_object_properties(settings, values):
+        raise RuntimeError("could not set the play settings " + values)
+
+
 def remote(world, obj, name, *args):
     """call(obj, name, *args), run by the engine on its next tick. UE 5.8 runs every function editor Python calls,
     and all it calls in turn, on this machine: a remote call made from here (a client's to_server_*, a server's
@@ -175,10 +183,7 @@ if les.is_in_play_in_editor():
         await asyncio.sleep(0.05)
         if not les.is_in_play_in_editor():
             break
-# UE 5.8's editor Python has no type for the play settings: they are set through the engine's JSON reader.
-unreal.ToolsetLibrary.set_object_properties(
-    unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings"),
-    '{"PlayNetMode": "PIE_ListenServer", "PlayNumberOfClients": 2, "RunUnderOneProcess": true}')
+play_settings('{"PlayNetMode": "PIE_ListenServer", "PlayNumberOfClients": 2, "RunUnderOneProcess": true}')
 les.editor_request_begin_play()
 for _ in range(1200):
     await asyncio.sleep(0.05)
@@ -191,22 +196,22 @@ for _ in range(1200):
 if OPTIONS and server is not None:
     # An in-process Play-In-Editor server takes no URL options (the play settings' server game options are for a
     # server in its own process): the host travels to the map with them, as `servertravel` does in a game.
-    # While the client reconnects, its marine still stands on its old world's geometry, and the engine's
-    # ensureAlways (FNetGUIDCache::SupportsObject: another PIE instance's object) fires on every move it sends,
-    # each time capturing a callstack: both worlds then tick about once a second and the travel, which waits 4 s
-    # of game time, takes minutes. The reference is dropped either way; reported once, the travel takes a moment.
+    # The reconnecting client trips an ensureAlways on every move it sends, each capturing a callstack, which slows
+    # the worlds to a tick a second (see the README's Test section): reported once, the travel takes a moment.
     unreal.SystemLibrary.execute_console_command(server, "core.EnsureAlwaysEnabled 0")
-    console_command(server, "servertravel /Engine/Maps/Entry" + OPTIONS)
-    for _ in range(1200):
-        await asyncio.sleep(0.05)
-        server, client = worlds()
-        if server is not None and client is not None:
-            mode = one(server, "DoomHangarMode")
-            cgs = one(client, "DoomGameState")
-            if mode is not None and get(mode, "positioned") and get(mode, "match_name") != "coop" \\
-                    and cgs is not None and get(cgs, "ready") and get(cgs, "match_name") != "coop":
-                break
-    unreal.SystemLibrary.execute_console_command(None, "core.EnsureAlwaysEnabled 1")
+    try:
+        console_command(server, "servertravel /Engine/Maps/Entry" + OPTIONS)
+        for _ in range(1200):
+            await asyncio.sleep(0.05)
+            server, client = worlds()
+            if server is not None and client is not None:
+                mode = one(server, "DoomHangarMode")
+                cgs = one(client, "DoomGameState")
+                if mode is not None and get(mode, "positioned") and get(mode, "match_name") != "coop" \\
+                        and cgs is not None and get(cgs, "ready") and get(cgs, "match_name") != "coop":
+                    break
+    finally:
+        unreal.SystemLibrary.execute_console_command(None, "core.EnsureAlwaysEnabled 1")
 check("a listen server and a client", server is not None and client is not None, (server, client))
 check("the server is a listen server", server is not None and not unreal.SystemLibrary.is_standalone(server)
       and unreal.SystemLibrary.is_server(server))
@@ -506,9 +511,7 @@ if les.is_in_play_in_editor():
         await asyncio.sleep(0.05)
         if not les.is_in_play_in_editor():
             break
-unreal.ToolsetLibrary.set_object_properties(
-    unreal.find_object(None, "/Script/UnrealEd.Default__LevelEditorPlaySettings"),
-    '{"PlayNetMode": "PIE_Standalone", "PlayNumberOfClients": 1}')
+play_settings('{"PlayNetMode": "PIE_Standalone", "PlayNumberOfClients": 1}')
 check("the session ends", not les.is_in_play_in_editor())
 '''
 

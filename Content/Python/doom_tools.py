@@ -42,6 +42,16 @@ def _text(value: Any) -> str:
     return json.dumps(value, default=str)
 
 
+def _give(result: unreal.ToolCallAsyncResultString, scope: dict) -> None:
+    """The script's value as the result; an error if it cannot be written, so that the caller is never left waiting."""
+    try:
+        text = _text(scope.get("__result__"))
+    except Exception:  # noqa: BLE001
+        result.set_error(traceback.format_exc())
+        return
+    result.set_value(text)
+
+
 def _complete(task: asyncio.Task, result: unreal.ToolCallAsyncResultString, scope: dict) -> None:
     _running.discard(task)
     if task.cancelled():
@@ -50,7 +60,7 @@ def _complete(task: asyncio.Task, result: unreal.ToolCallAsyncResultString, scop
         error = task.exception()
         result.set_error("".join(traceback.format_exception(type(error), error, error.__traceback__)))
     else:
-        result.set_value(_text(scope.get("__result__")))
+        _give(result, scope)
 
 
 def _tick(_delta: float) -> bool:
@@ -96,7 +106,7 @@ class PythonTools(unreal.ToolsetDefinition):
             result.set_error(traceback.format_exc())
             return result
         if coroutine is None:
-            result.set_value(_text(scope.get("__result__")))
+            _give(result, scope)
             return result
         task = _loop.create_task(coroutine)
         task.add_done_callback(lambda done: _complete(done, result, scope))

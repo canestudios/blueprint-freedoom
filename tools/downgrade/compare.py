@@ -17,10 +17,39 @@ from pathlib import Path
 
 NODE = re.compile(r'^Begin Object Class=(\S+) Name="([^"]+)"[^\n]*\n(.*?)^End Object', re.M | re.S)
 PIN = re.compile(r"^\s*CustomProperties Pin \((.*)\)\s*$", re.M)
-FIELD = re.compile(r'(\w+(?:\.\w+)?)=((?:"(?:[^"\\]|\\.)*"|\((?:[^()]|\([^()]*\))*\)|[^,]*)),')
 IGNORED_PROPERTIES = {"NodePosX", "NodePosY", "NodeWidth", "NodeHeight", "ErrorMsg", "ErrorType", "bHasCompilerMessage"}
 # The engine's own tooltips for the members of its structs, which change between versions.
 TOOLTIP = re.compile(r'PropertyTooltip=NSLOCTEXT\("UObjectToolTips", "[^"]*", "(?:[^"\\]|\\.)*"\),')
+
+
+def pin_fields(text: str) -> dict[str, str]:
+    """A pin's `Name=Value,` fields; a value may hold commas inside quotes or brackets (NSLOCTEXT("a", "b", "c"))."""
+    fields: dict[str, str] = {}
+    i = 0
+    while i < len(text):
+        equals = text.find("=", i)
+        if equals < 0:
+            break
+        name, depth, quoted, j = text[i:equals].strip(), 0, False, equals + 1
+        while j < len(text):
+            char = text[j]
+            if quoted:
+                if char == "\\":
+                    j += 1
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+            elif char == "," and depth == 0:
+                break
+            j += 1
+        fields[name] = text[equals + 1 : j]
+        i = j + 1
+    return fields
 
 
 def parse_nodes(text: str) -> dict[str, dict]:
@@ -29,7 +58,7 @@ def parse_nodes(text: str) -> dict[str, dict]:
     for cls, name, body in NODE.findall(text.replace("\r", "")):
         pins = {}
         for pin in PIN.findall(body):
-            fields = dict(FIELD.findall(pin + ","))
+            fields = pin_fields(pin)
             pin_names[fields.get("PinId")] = fields.get("PinName", "").strip('"')
             pins[(fields.get("PinName"), fields.get("Direction", "EGPD_Input"))] = fields
         props = [line.strip() for line in PIN.sub("", body).splitlines() if line.strip()]
@@ -75,6 +104,10 @@ def compare(source: Path, result: Path) -> tuple[list[str], Counter]:
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     out: list[str] = []
     kinds: Counter = Counter()
+    rebuilt = json.loads((result / "manifest.json").read_text(encoding="utf-8"))
+    for extra in sorted({a["path"] for a in rebuilt["assets"]} - {a["path"] for a in manifest["assets"]}):
+        out.append(f"{extra}: only in the result")
+        kinds["asset not in the source"] += 1
     for item in manifest["assets"]:
         a = json.loads((source / item["file"]).read_text(encoding="utf-8"))
         path = result / item["file"]

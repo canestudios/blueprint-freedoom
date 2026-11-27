@@ -23,7 +23,6 @@
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Kismet2/StructureEditorUtils.h"
-#include "Misc/OutputDeviceNull.h"
 #include "Misc/PackageName.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
@@ -86,6 +85,11 @@ namespace BlueprintTransfer
 			Problems.Add(FString::Printf(TEXT("%s: no property %s"), *Object->GetPathName(), *Name));
 			return;
 		}
+		if (Property->IsA<FStructProperty>())
+		{
+			// A struct's text holds the fields that differ from the struct's defaults (DiffProperties).
+			Property->ClearValue_InContainer(Object);
+		}
 		FCollectingOutputDevice Errors;
 		if (Property->ImportText_InContainer(*Text, Object, Object, PortFlags, &Errors) == nullptr || !Errors.Text.IsEmpty())
 		{
@@ -93,11 +97,18 @@ namespace BlueprintTransfer
 		}
 	}
 
+	/** Whether Text names Object, or another subobject of what Object belongs to (a class default object, a class). */
+	bool NamesSubobjectOf(const FString& Text, const UObject* Object)
+	{
+		return Object != nullptr && (Text.Contains(Object->GetPathName())
+			|| Text.Contains(Object->GetOutermostObject()->GetPathName() + TEXT(":")));
+	}
+
 	/**
 	 * The properties of Object whose values differ from Base's (Base may be null: then every property is taken).
-	 * A property Base's class does not have is taken when its value is not zero, or when it differs from Parent's
-	 * (the object Object inherits its values from, if it is not Base). References to subobjects of either object are
-	 * left out: the importing editor makes its own.
+	 * A property Base's class does not have is taken when its value is not its type's default, or when it differs
+	 * from Parent's (the object Object inherits its values from, if it is not Base). References to subobjects of
+	 * either object are left out: the importing editor makes its own.
 	 */
 	TSharedRef<FJsonObject> DiffProperties(UObject* Object, UObject* Base, UObject* Parent = nullptr)
 	{
@@ -114,22 +125,47 @@ namespace BlueprintTransfer
 			{
 				continue;
 			}
-			// The whole value, which the engine leaves out (empty text) when it is the type's zero. A new object has
-			// that zero too, unless it inherits another value: then the value is written as it differs from that one.
-			UObject* Inherited = bInBase ? Base : nullptr;
-			if (!bInBase && Parent != nullptr && Parent->GetClass()->IsChildOf(Property->GetOwnerClass())
-				&& !Property->Identical_InContainer(Object, Parent, 0, PPF_None))
-			{
-				Inherited = Parent;
-			}
+			const bool bDiffersFromParent = !bInBase && Parent != nullptr
+				&& Parent->GetClass()->IsChildOf(Property->GetOwnerClass())
+				&& !Property->Identical_InContainer(Object, Parent, 0, PPF_None);
 			FString Text;
-			Property->ExportText_InContainer(0, Text, Object, nullptr, nullptr, PPF_Delimited);
-			if (Text.IsEmpty() && Inherited != nullptr)
+			if (Property->IsA<FStructProperty>())
 			{
-				Property->ExportText_InContainer(0, Text, Object, Inherited, nullptr, PPF_Delimited);
+				// Against the struct's own defaults, which the importer resets the value to first: a field left at its
+				// default is left out, one set to zero is kept.
+				void* Defaults = Property->AllocateAndInitializeValue();
+				const void* Value = Property->ContainerPtrToValuePtr<void>(Object);
+				const bool bDefault = Property->Identical(Value, Defaults, PPF_None);
+				if (!bDefault)
+				{
+					Property->ExportText_Direct(Text, Value, Defaults, nullptr, PPF_Delimited);
+				}
+				Property->DestroyAndFreeValue(Defaults);
+				if (bDefault)
+				{
+					if (!bInBase && !bDiffersFromParent)
+					{
+						continue;
+					}
+					Text = TEXT("()");
+				}
 			}
-			if (Text.IsEmpty() || Text.Contains(Object->GetName()) || (Base != nullptr && Text.Contains(Base->GetName()))
-				|| Text.Contains(TEXT("_GEN_VARIABLE")))
+			else
+			{
+				// The engine writes nothing for a value that is its type's zero. A new object has that zero too, unless
+				// it inherits another value: the value is then written against the inherited one.
+				Property->ExportText_InContainer(0, Text, Object, nullptr, nullptr, PPF_Delimited);
+				UObject* Inherited = bInBase ? Base : (bDiffersFromParent ? Parent : nullptr);
+				if (Text.IsEmpty() && Inherited != nullptr)
+				{
+					Property->ExportText_InContainer(0, Text, Object, Inherited, nullptr, PPF_Delimited);
+				}
+				if (Text.IsEmpty())
+				{
+					continue;
+				}
+			}
+			if (NamesSubobjectOf(Text, Object) || NamesSubobjectOf(Text, Base))
 			{
 				continue;
 			}
@@ -267,8 +303,6 @@ namespace BlueprintTransfer
 		FixPinLinks(Factory.Spawned);
 		for (UEdGraphNode* Node : Factory.Spawned)
 		{
-			// A function entry or result pasted the editor's way is made to declare a function of the graph's own
-			// Blueprint: an override would then clash with the parent's function. Its text already has everything.
 			if (UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node))
 			{
 				// Pasting makes a call to an inherited function a call on self: the same function, written otherwise.
@@ -278,6 +312,8 @@ namespace BlueprintTransfer
 			}
 			else if (!Node->IsA<UK2Node_FunctionTerminator>())
 			{
+				// A function entry or result pasted the editor's way is made to declare a function of the graph's own
+				// Blueprint, and an override would clash with the parent's function: its text already has everything.
 				Node->PostPasteNode();
 			}
 			Node->ReconstructNode();
@@ -371,6 +407,22 @@ FString UBlueprintTransferLibrary::ExportBlueprint(UBlueprint* Blueprint)
 	Root->SetNumberField(TEXT("type"), static_cast<int32>(Blueprint->BlueprintType));
 	Root->SetStringField(TEXT("variables"), PropertyText(Blueprint, TEXT("NewVariables")));
 
+	// What the import could not rebuild: the export stops on it rather than lose it unseen.
+	TArray<TSharedPtr<FJsonValue>> Unsupported;
+	if (Blueprint->GetClass() != UBlueprint::StaticClass())
+	{
+		Unsupported.Add(MakeShared<FJsonValueString>(Blueprint->GetClass()->GetName()));
+	}
+	if (Blueprint->Timelines.Num() > 0)
+	{
+		Unsupported.Add(MakeShared<FJsonValueString>(TEXT("timelines")));
+	}
+	if (Blueprint->ComponentTemplates.Num() > 0)
+	{
+		Unsupported.Add(MakeShared<FJsonValueString>(TEXT("Add Component nodes")));
+	}
+	Root->SetArrayField(TEXT("unsupported"), Unsupported);
+
 	TArray<TSharedPtr<FJsonValue>> Interfaces;
 	for (const FBPInterfaceDescription& Interface : Blueprint->ImplementedInterfaces)
 	{
@@ -454,6 +506,8 @@ FString UBlueprintTransferLibrary::ExportBlueprint(UBlueprint* Blueprint)
 			Entry->SetBoolField(TEXT("outer_parent_native"), Node->bIsParentComponentNative);
 			Entry->SetStringField(TEXT("attach_to"), Node->AttachToName.ToString());
 			Entry->SetStringField(TEXT("guid"), Node->VariableGuid.ToString());
+			Entry->SetStringField(TEXT("category"), PropertyText(Node, TEXT("CategoryName"), PPF_Delimited));
+			Entry->SetStringField(TEXT("metadata"), PropertyText(Node, TEXT("MetaDataArray"), PPF_Delimited));
 			Entry->SetObjectField(TEXT("values"), DiffProperties(Node->ComponentTemplate, Node->ComponentClass->GetDefaultObject()));
 			Components.Add(MakeShared<FJsonValueObject>(Entry));
 		}
@@ -580,34 +634,50 @@ FString UBlueprintTransferLibrary::ImportDeclarations(UBlueprint* Blueprint, con
 		const FName Name(*Entry->GetStringField(TEXT("name")));
 		if (Construction == nullptr)
 		{
+			Lines.Add(FString::Printf(TEXT("%s: no construction script for component %s"), *Blueprint->GetPathName(), *Name.ToString()));
 			continue;
 		}
-		if (USCS_Node* Existing = Construction->FindSCSNode(Name))
+		// A new Blueprint may have the component already (its default scene root).
+		USCS_Node* Node = Construction->FindSCSNode(Name);
+		if (Node == nullptr)
 		{
-			FGuid::Parse(Entry->GetStringField(TEXT("guid")), Existing->VariableGuid);
-			continue;
+			UClass* Class = LoadObject<UClass>(nullptr, *Entry->GetStringField(TEXT("class")));
+			if (Class == nullptr)
+			{
+				Lines.Add(FString::Printf(TEXT("%s: no component class %s"), *Blueprint->GetPathName(), *Entry->GetStringField(TEXT("class"))));
+				continue;
+			}
+			Node = Construction->CreateNode(Class, Name);
+			const FString Parent = Entry->GetStringField(TEXT("parent"));
+			USCS_Node* ParentNode = Parent.IsEmpty() ? nullptr : Construction->FindSCSNode(FName(*Parent));
+			if (!Parent.IsEmpty() && ParentNode == nullptr)
+			{
+				Lines.Add(FString::Printf(TEXT("%s: component %s comes before its parent %s"), *Blueprint->GetPathName(), *Name.ToString(), *Parent));
+				continue;
+			}
+			if (ParentNode != nullptr)
+			{
+				ParentNode->AddChildNode(Node);
+			}
+			else
+			{
+				Construction->AddNode(Node);
+				Node->ParentComponentOrVariableName = FName(*Entry->GetStringField(TEXT("outer_parent")));
+				Node->ParentComponentOwnerClassName = FName(*Entry->GetStringField(TEXT("outer_parent_owner")));
+				Node->bIsParentComponentNative = Entry->GetBoolField(TEXT("outer_parent_native"));
+			}
+			Node->AttachToName = FName(*Entry->GetStringField(TEXT("attach_to")));
 		}
-		UClass* Class = LoadObject<UClass>(nullptr, *Entry->GetStringField(TEXT("class")));
-		if (Class == nullptr)
-		{
-			Lines.Add(FString::Printf(TEXT("%s: no component class %s"), *Blueprint->GetPathName(), *Entry->GetStringField(TEXT("class"))));
-			continue;
-		}
-		USCS_Node* Node = Construction->CreateNode(Class, Name);
 		FGuid::Parse(Entry->GetStringField(TEXT("guid")), Node->VariableGuid);
-		const FString Parent = Entry->GetStringField(TEXT("parent"));
-		if (!Parent.IsEmpty())
+		FString Text;
+		if (Entry->TryGetStringField(TEXT("category"), Text) && !Text.IsEmpty())
 		{
-			Construction->FindSCSNode(FName(*Parent))->AddChildNode(Node);
+			SetPropertyText(Node, TEXT("CategoryName"), Text, Lines, PPF_Delimited);
 		}
-		else
+		if (Entry->TryGetStringField(TEXT("metadata"), Text) && !Text.IsEmpty())
 		{
-			Construction->AddNode(Node);
-			Node->ParentComponentOrVariableName = FName(*Entry->GetStringField(TEXT("outer_parent")));
-			Node->ParentComponentOwnerClassName = FName(*Entry->GetStringField(TEXT("outer_parent_owner")));
-			Node->bIsParentComponentNative = Entry->GetBoolField(TEXT("outer_parent_native"));
+			SetPropertyText(Node, TEXT("MetaDataArray"), Text, Lines, PPF_Delimited);
 		}
-		Node->AttachToName = FName(*Entry->GetStringField(TEXT("attach_to")));
 	}
 
 	int32 Pasted = 0;
@@ -619,6 +689,11 @@ FString UBlueprintTransferLibrary::ImportDeclarations(UBlueprint* Blueprint, con
 		if (Kind == TEXT("interface"))
 		{
 			continue; // ImplementNewInterface made these graphs
+		}
+		if (GraphList(Blueprint, Kind) == nullptr)
+		{
+			Lines.Add(FString::Printf(TEXT("%s: graph %s of an unknown kind %s"), *Blueprint->GetPathName(), *Name, *Kind));
+			continue;
 		}
 		UEdGraph* Graph = FindGraph(Blueprint, Kind, Name);
 		if (Graph == nullptr)
@@ -756,14 +831,18 @@ FString UBlueprintTransferLibrary::Compile(UBlueprint* Blueprint)
 	TArray<FString> Lines;
 	for (const TSharedRef<FTokenizedMessage>& Message : Results.Messages)
 	{
-		if (Message->GetSeverity() == EMessageSeverity::Error || Message->GetSeverity() == EMessageSeverity::Warning)
+		if (Message->GetSeverity() == EMessageSeverity::Error)
 		{
-			Lines.Add(Message->ToText().ToString());
+			Lines.Add(TEXT("error: ") + Message->ToText().ToString());
+		}
+		else if (Message->GetSeverity() == EMessageSeverity::Warning)
+		{
+			Lines.Add(TEXT("warning: ") + Message->ToText().ToString());
 		}
 	}
 	if (Blueprint->Status == BS_Error)
 	{
-		Lines.Insert(FString::Printf(TEXT("%s does not compile"), *Blueprint->GetPathName()), 0);
+		Lines.Insert(FString::Printf(TEXT("error: %s does not compile"), *Blueprint->GetPathName()), 0);
 	}
 	return Problems(Lines);
 }
