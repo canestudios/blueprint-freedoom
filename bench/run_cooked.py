@@ -63,6 +63,7 @@ def stale(build: Build) -> bool:
 
 def package(build: Build) -> int:
     log = OUT / f"package-{build.config.lower()}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
     command = [
         str(ENGINE / "Engine" / "Build" / "BatchFiles" / "RunUAT.bat"), "BuildCookRun",
         f"-project={REPO / 'BlueprintDoom.uproject'}", "-noP4", "-platform=Win64", f"-clientconfig={build.config}",

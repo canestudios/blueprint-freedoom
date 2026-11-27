@@ -74,11 +74,15 @@ def cells(line: str) -> list[str]:
 
 
 def machine_of(path: Path) -> str:
-    """The CPU of the report's Machine line (compare.py writes it), or "One machine" in an older report."""
+    """The CPU of the report's Machine line and the engine of its Engine line (compare.py writes both), as the charts'
+    note says them: "<CPU>, Unreal Engine 5.8". An older report without them gives "One machine"."""
+    cpu, engine = "One machine", ""
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("- Machine: "):
-            return line.removeprefix("- Machine: ").split(" (")[0]
-    return "One machine"
+            cpu = line.removeprefix("- Machine: ").split(" (")[0]
+        elif line.startswith("- Engine "):
+            engine = ".".join(line.removeprefix("- Engine ").split(".")[:2])
+    return f"{cpu}, Unreal Engine {engine}" if engine else cpu
 
 
 def read_report(path: Path) -> tuple[list[Bench], dict[str, float]]:
@@ -202,7 +206,7 @@ def frame_chart(frame: dict[str, float], theme: dict[str, str], machine: str) ->
             body.append(text(label_x + 66, y + 17, note, 13, theme["secondary"]))
     note = "Freedoom E1M1, 300 frames at a fixed 30 fps, median of 5 runs; ratios against UnrealPy's defaults."
     body.append(text(left, axis_y + 48, note, 12, theme["muted"]))
-    body.append(text(left, axis_y + 66, f"{machine}, Unreal Engine 5.9.", 12, theme["muted"]))
+    body.append(text(left, axis_y + 66, f"{machine}.", 12, theme["muted"]))
     desc = "; ".join(f"{name}: {ms_text(frame[name])} per frame" for name, _, _ in rows)
     return svg(width, axis_y + 86, theme, title, desc, body)
 
@@ -283,7 +287,7 @@ def functions_chart(benches: list[Bench], theme: dict[str, str], machine: str) -
         if members[0].ratio(BP, PY) < 1 and len(members) > 1:
             body.append(text(xs[0] - 11, y + 6, f"{members[0].name} {times(members[0].ratio(BP, PY))}", 12,
                              theme["secondary"], "end"))
-    note = f"Shipping Win64 builds of both games. {machine}, Unreal Engine 5.9."
+    note = f"Shipping Win64 builds of both games. {machine}."
     body.append(text(left, bottom + 70, note, 12, theme["muted"]))
     desc = "; ".join(f"{b.name}: {times(b.ratio(BP, PY))}" for b in sorted(benches, key=lambda b: -b.ratio(BP, PY)))
     return svg(width, int(bottom + 90), theme, title, desc, body)
@@ -320,7 +324,7 @@ def native_chart(benches: list[Bench], frame: dict[str, float], theme: dict[str,
         body.append(text(plot + (value - 1.0) * scale + 8, y + 14, f"{value:.1f}×", 13, theme["secondary"]))
     body.append(text(plot + plot_width / 2, axis_y + 40, "UnrealPy time ÷ UnrealPy Native time (1× is no gain)",
                      12, theme["muted"], "middle"))
-    note = f"Shipping Win64 builds. {machine}, Unreal Engine 5.9."
+    note = f"Shipping Win64 builds. {machine}."
     body.append(text(left, axis_y + 66, note, 12, theme["muted"]))
     desc = "; ".join(f"{GROUPS.get(g, g)}: {medians[g]:.2f}×" for g in order)
     return svg(width, axis_y + 86, theme, title, desc, body)
