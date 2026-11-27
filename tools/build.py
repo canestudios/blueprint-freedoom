@@ -525,8 +525,6 @@ def main(argv: list[str]) -> int:
                          if state.get(f"signature {item['path']}.{name}") != digest]
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
     client = Client(timeout=3600)  # a phase of a full rebuild can take more than ten minutes
-    # The graphs are written with UE 5.9's Blueprint toolsets, which UE 5.8 does not have: this branch's assets are
-    # built on experiment/wasm and converted (tools/downgrade/README.md).
     if "BlueprintToolsets" not in client.tool("list_toolsets", {}):
         print("this editor has no BlueprintToolsets (UE 5.9): build on experiment/wasm, then convert the assets with "
               "tools/downgrade/convert.py")

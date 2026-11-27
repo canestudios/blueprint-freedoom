@@ -56,7 +56,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Blueprint Transfer")
 	static FString ImportDefaults(UBlueprint* Blueprint, const FString& Json);
 
-	/** Compiles a Blueprint; returns its errors and warnings, one per line. */
+	/** Compiles a Blueprint; returns its errors and warnings, one per line, each starting "error: " or "warning: ". */
 	UFUNCTION(BlueprintCallable, Category = "Blueprint Transfer")
 	static FString Compile(UBlueprint* Blueprint);
 };

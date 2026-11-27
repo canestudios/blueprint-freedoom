@@ -1,4 +1,5 @@
-# Runs inside the newer editor (convert.py starts it): writes every asset under the root as JSON, with a manifest.
+# Runs inside an editor (convert.py starts it): writes every asset under the root as JSON, with a manifest. The 5.9
+# editor exports the source; the 5.8 editor exports the rebuilt assets again, for the comparison.
 import json
 import os
 
@@ -16,6 +17,10 @@ for asset in sorted(unreal.EditorAssetLibrary.list_assets(ROOT, recursive=True, 
         kind, text = "struct", lib.export_struct(obj)
     elif isinstance(obj, unreal.Blueprint):
         kind, text = "blueprint", lib.export_blueprint(obj)
+        unsupported = json.loads(text)["unsupported"]
+        if unsupported:
+            manifest["unsupported"].append(package + " (" + ", ".join(unsupported) + ")")
+            continue
     else:
         manifest["unsupported"].append(package + " (" + obj.get_class().get_name() + ")")
         continue

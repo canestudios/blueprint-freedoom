@@ -5,8 +5,9 @@
 `--manifest` bakes the data set's manifest only (with `--no-copy`, nothing is copied either).
 
 Copies the imported Unreal assets (textures, sprites, sounds, music, materials) and bakes every map's JSON
-into a `MapData` asset, plus the data set's `ManifestData`. The editor must be serving MCP and the Blueprint
-assets must be built (python tools/build.py). Nothing this writes is committed: it is Doom data.
+into a `MapData` asset, plus the data set's `ManifestData`. The editor must be serving MCP (python tools/ue_mcp.py
+start) and the data set must have been imported by the same engine version as this project's. Nothing this writes is
+committed: it is Doom data.
 """
 
 from __future__ import annotations
@@ -120,10 +121,6 @@ def shape_map(data: dict) -> dict:
     }
 
 
-# The struct each list or map of a MapData holds (a vertex or a polygon point is a Vector2D).
-MAP_STRUCTS = {"sectors": "Sector", "sides": "Side", "lines": "Line", "nodes": "Node", "segs": "Seg",
-               "leaves": "Leaf", "polygons": "Polygon", "things": "Thing", "textures": "TexSize",
-               "sprites": "SpriteInfo"}
 
 EDITOR = '''
 import json
@@ -211,7 +208,7 @@ def main(argv: list[str]) -> int:
         file = out / f"{marker}.json"
         file.write_text(json.dumps(shape_map(data)), encoding="utf-8")
         jobs.append({"folder": f"/Game/{content}/bp", "name": marker,
-                     "class": "/Game/DoomBP/MapData.MapData_C", "values": str(file), "structs": MAP_STRUCTS})
+                     "class": "/Game/DoomBP/MapData.MapData_C", "values": str(file)})
     client = Client()
     # During Play-In-Editor `does_asset_exist` misses the assets already baked, and creating them again fails.
     client.python(STOP_PLAY)
