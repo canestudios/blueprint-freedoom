@@ -41,8 +41,8 @@ COPY = REPO / "Saved" / "pybench" / "UnrealPyDoom"
 OUT = REPO / "Saved" / "bench"
 # Linked into the copy rather than copied: git ignores them in unrealpy-freedoom.
 LINKS = ("Plugins/UnrealPy", "Plugins/ScriptCore", "Content/FreedoomLocal")
-GAMEPLAY = Path("Content/Python/gameplay")
-DATA = GAMEPLAY / "doom_local_freedoom1"
+PROJECT_PYTHON = Path("Content/Python/unrealpy")
+DATA = PROJECT_PYTHON / "doom_local_freedoom1"
 DATA_SKIP = {"music", "sounds", "sprites", "saves"}  # the game reads these from Content, as on the web
 STARTUP = "StartupModule=doom.game:play"
 NATIVE = "+NativeModules=doom.*"
@@ -95,8 +95,8 @@ def prepare_copy(source: Path, flavor: str) -> None:
         raise SystemExit(f"No extracted Freedoom data in {extracted}; import it in unrealpy-freedoom first")
     archive = subprocess.run(["git", "-C", str(source), "archive", "HEAD"], check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        if f"{GAMEPLAY.as_posix()}/doom/__init__.py" not in tar.getnames():
-            raise SystemExit(f"{source}: commit the Freedoom gameplay tree under {GAMEPLAY} before packaging")
+        if f"{PROJECT_PYTHON.as_posix()}/doom/__init__.py" not in tar.getnames():
+            raise SystemExit(f"{source}: commit the Freedoom Python sources under {PROJECT_PYTHON} before packaging")
         copy_root = COPY.resolve()
         if source.is_relative_to(copy_root) or not copy_root.is_relative_to(REPO.resolve()):
             raise SystemExit(f"Expected a benchmark copy inside {REPO}: {COPY}")
@@ -123,7 +123,7 @@ def prepare_copy(source: Path, flavor: str) -> None:
     data = COPY / DATA
     shutil.copytree(extracted, data,
                     ignore=lambda folder, names: DATA_SKIP & set(names) if Path(folder) == extracted else set())
-    bench = COPY / GAMEPLAY / "doombench"
+    bench = COPY / PROJECT_PYTHON / "doombench"
     shutil.copytree(REPO / "bench" / "packaged" / "doombench", bench)
     shutil.copyfile(REPO / "bench" / "python_bench.py", bench / "python_bench.py")
     config = COPY / "Config" / "DefaultUnrealPy.ini"
@@ -133,7 +133,7 @@ def prepare_copy(source: Path, flavor: str) -> None:
     text = text.replace(STARTUP, "StartupModule=doombench:main")
     added = list(FLAVOR_SETTINGS.get(flavor, []))
     if flavor == "typed":
-        modules = sorted(path.stem for path in (COPY / GAMEPLAY / "doom").glob("*.py"))
+        modules = sorted(path.stem for path in (COPY / PROJECT_PYTHON / "doom").glob("*.py"))
         added += [f"+NativeAnnotationTyping=doom.{name}" for name in modules if name not in UNTYPED | {"__init__"}]
     text = text.replace(NATIVE, "\n".join([NATIVE, *added]) if added else "")
     config.write_text(text, encoding="utf-8")

@@ -3,7 +3,7 @@
     python tests/smoke.py [step ...]     (`maps` loads every map of the data set: only when named)
 
 Starts E1M1 through the project's game mode and checks what the Python game's own end-to-end test (`demo()`
-in unrealpy-freedoom, Content/Python/gameplay/doom/game.py) checks, as far as the port goes: the level is built,
+in unrealpy-freedoom, Content/Python/unrealpy/doom/game.py) checks, as far as the port goes: the level is built,
 the marine stands on its floor, the monsters run, pickups, doors, kills, monster attacks, barrels and their blast, the
 exit switch, walk-over lines and lifts, weapon aim, infighting, waking up, the menu's lighting row and the lit
 mode's refusal, the console cheats, crushers (their maps must be baked) and `restart()`. It also fires every

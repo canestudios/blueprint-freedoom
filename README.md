@@ -341,7 +341,7 @@ cannot read a PNG, so `tools/bake.py` measures it the same way and keeps it in t
 
 - Unreal Engine 5.8 (Windows), launcher install.
 - A checkout of unrealpy-freedoom with the Freedoom data set imported by UE 5.8 (see its README, “Import”).
-  The bake reads the extraction from `Content/Python/gameplay/doom_local_freedoom1` and the imported assets
+  The bake reads the extraction from `Content/Python/unrealpy/doom_local_freedoom1` and the imported assets
   from `Content/FreedoomLocal`. The tools look for a sibling checkout by default and accept `--source`
   for a checkout elsewhere.
 - Python 3.11+ for the tools (standard library only).
@@ -401,7 +401,7 @@ python tests/smoke.py                # in a Play-In-Editor session of the runnin
 python tests/smoke.py maps           # also load and build every map of the data set (minutes)
 ```
 
-It checks what the Python game's own end-to-end test (`demo()` in `Content/Python/gameplay/doom/game.py`) checks, as far as the
+It checks what the Python game's own end-to-end test (`demo()` in `Content/Python/unrealpy/doom/game.py`) checks, as far as the
 port goes: the level is built and the marine stands on its floor, the monsters run, pickups, doors, kills,
 monster attacks, barrels and their blast, the exit switch, walk-over lines and lifts, weapon aim, infighting,
 waking up, the menu's lighting row and the lit mode's refusal, every console cheat, crushers and restarting. It
@@ -485,7 +485,7 @@ python bench/charts.py                                            # the charts a
   within 16 map units (they agree to within 6).
 - **The packaged Python game.** A Shipping game runs only its StartupModule (no `-UnrealPyRun`), so
   `run_packaged_python.py` archives the committed unrealpy-freedoom checkout into `Saved/pybench` and adds
-  `doombench` under the copy's `Content/Python/gameplay`. The startup module writes the results to a file and
+  `doombench` under the copy's `Content/Python/unrealpy`. The startup module writes the results to a file and
   quits. The runner copies the extracted data and links the imported `Content/FreedoomLocal` assets.
   The copy's `Config/DefaultUnrealPy.ini` picks the flavor: no `NativeModules` (UnrealPy still
   compiles its own `ue` package with Cython, as every package does), or the game's modules and the benchmarks,
