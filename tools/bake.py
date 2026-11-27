@@ -157,7 +157,7 @@ def main(argv: list[str]) -> int:
     name = next((a for a in argv if a in SETS), "freedoom1")
     source = Path(argv[argv.index("--source") + 1]) if "--source" in argv else REPO.parent / "unrealpy-freedoom"
     folder, content = SETS[name]
-    assets = source / "Content" / "Python" / "gameplay" / folder
+    assets = source / "Content" / "Python" / "unrealpy" / folder
     if not (assets / "manifest.json").exists():
         print(f"no extracted data set in {assets}: import it in unrealpy-freedoom first")
         return 1
