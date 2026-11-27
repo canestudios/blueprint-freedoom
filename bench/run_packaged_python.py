@@ -29,6 +29,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import shutil
 import subprocess
 import sys
@@ -66,11 +67,18 @@ TYPING_EXTENSIONS_FORK = ("https://github.com/canestudios/typing_extensions",
                           "598c0e77838b785ec7ddbbecc5e7a2a6fe6f4962")
 
 
+def is_junction(path: Path) -> bool:
+    try:
+        return getattr(path.lstat(), 'st_reparse_tag', 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except FileNotFoundError:
+        return False
+
+
 def link(path: Path, target: Path) -> None:
-    if path.exists() or path.is_junction():
-        if path.is_junction() and Path(os.path.realpath(path)) == Path(os.path.realpath(target)):
+    if path.exists() or is_junction(path):
+        if is_junction(path) and Path(os.path.realpath(path)) == Path(os.path.realpath(target)):
             return
-        if path.is_junction():
+        if is_junction(path):
             path.rmdir()
         else:
             raise SystemExit(f"{path} exists and is not a link")
@@ -96,13 +104,13 @@ def prepare_copy(source: Path, flavor: str) -> None:
         # The benchmark writes Python under Content and links only the imported Unreal assets.
         if content.is_symlink():
             content.unlink()
-        elif content.is_junction():
+        elif is_junction(content):
             content.rmdir()
         for relative in ("Python", "Content/Python", "Config", "Source"):
             path = COPY / relative
             if path.is_symlink():
                 path.unlink()
-            elif path.is_junction():
+            elif is_junction(path):
                 path.rmdir()
             elif path.exists():
                 if not path.resolve().is_relative_to(copy_root):
