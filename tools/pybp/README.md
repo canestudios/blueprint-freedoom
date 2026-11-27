@@ -1,8 +1,8 @@
 # The Blueprint sources and their translator
 
 `Blueprints/doom/*.py` is the game. Each file is one module of the Python game (unrealpy-freedoom,
-`Python/doom`) written again in a typed subset of Python. The files are parsed with `ast`, never run;
-`tools/build.py` turns them into Blueprint assets under `/Game/DoomBP` through the editor's MCP server.
+`Content/Python/unrealpy/doom`) written again in a typed subset of Python. `tools/build.py` parses the files with
+`ast` and turns them into Blueprint assets under `/Game/DoomBP` through the editor's MCP server.
 
 `tools/build.py` writes the graphs with UE 5.9's `BlueprintToolsets` (the Graph DSL), so it runs on the
 `experiment/wasm` branch; `main` is a UE 5.8 project whose assets are converted from there

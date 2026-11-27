@@ -5,8 +5,8 @@
 
 A Shipping game runs only its StartupModule, so the benchmarks are packaged into the game. That happens in a copy
 of the project (Saved/pybench/UnrealPyDoom), never in unrealpy-freedoom: its tracked files from `git archive`,
-links to its plugins and content, its extracted Freedoom data (copied: UnrealPy stages no linked folder; without
-what only the import reads, as the web build), and the package `doombench` (bench/packaged/doombench and
+links to its plugins and imported Unreal assets, a copy of its extracted Freedoom data (staging requires
+real files), and the package `doombench` (bench/packaged/doombench and
 bench/python_bench.py) as the StartupModule. The copy's own `Config/DefaultUnrealPy.ini` picks the flavor (a
 BuildCookRun -CustomConfig does not reach UnrealPy's staging):
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import shutil
 import subprocess
 import sys
@@ -39,8 +40,9 @@ REPO = Path(__file__).resolve().parents[1]
 COPY = REPO / "Saved" / "pybench" / "UnrealPyDoom"
 OUT = REPO / "Saved" / "bench"
 # Linked into the copy rather than copied: git ignores them in unrealpy-freedoom.
-LINKS = ("Plugins/UnrealPy", "Plugins/ScriptCore", "Content")
-DATA = "Python/doom_local_freedoom1"
+LINKS = ("Plugins/UnrealPy", "Plugins/ScriptCore", "Content/FreedoomLocal")
+PROJECT_PYTHON = Path("Content/Python/unrealpy")
+DATA = PROJECT_PYTHON / "doom_local_freedoom1"
 DATA_SKIP = {"music", "sounds", "sprites", "saves"}  # the game reads these from Content, as on the web
 STARTUP = "StartupModule=doom.game:play"
 NATIVE = "+NativeModules=doom.*"
@@ -65,11 +67,18 @@ TYPING_EXTENSIONS_FORK = ("https://github.com/canestudios/typing_extensions",
                           "598c0e77838b785ec7ddbbecc5e7a2a6fe6f4962")
 
 
+def is_junction(path: Path) -> bool:
+    try:
+        return getattr(path.lstat(), 'st_reparse_tag', 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except FileNotFoundError:
+        return False
+
+
 def link(path: Path, target: Path) -> None:
-    if path.exists() or path.is_junction():
-        if path.is_junction() and Path(os.path.realpath(path)) == Path(os.path.realpath(target)):
+    if path.exists() or is_junction(path):
+        if is_junction(path) and Path(os.path.realpath(path)) == Path(os.path.realpath(target)):
             return
-        if path.is_junction():
+        if is_junction(path):
             path.rmdir()
         else:
             raise SystemExit(f"{path} exists and is not a link")
@@ -80,22 +89,41 @@ def link(path: Path, target: Path) -> None:
 def prepare_copy(source: Path, flavor: str) -> None:
     """The copy of the project at the source's committed state, with the benchmark package and the flavor's
     settings."""
+    source = source.resolve()
+    extracted = source / DATA
+    if not (extracted / "manifest.json").is_file():
+        raise SystemExit(f"No extracted Freedoom data in {extracted}; import it in unrealpy-freedoom first")
     archive = subprocess.run(["git", "-C", str(source), "archive", "HEAD"], check=True, capture_output=True).stdout
-    for tracked in ("Python/doom", "Config", "Source"):
-        shutil.rmtree(COPY / tracked, ignore_errors=True)  # files deleted in the source go too
-    COPY.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        if f"{PROJECT_PYTHON.as_posix()}/doom/__init__.py" not in tar.getnames():
+            raise SystemExit(f"{source}: commit the Freedoom Python sources under {PROJECT_PYTHON} before packaging")
+        copy_root = COPY.resolve()
+        if source.is_relative_to(copy_root) or not copy_root.is_relative_to(REPO.resolve()):
+            raise SystemExit(f"Expected a benchmark copy inside {REPO}: {COPY}")
+        content = COPY / "Content"
+        # The benchmark writes Python under Content and links only the imported Unreal assets.
+        if content.is_symlink():
+            content.unlink()
+        elif is_junction(content):
+            content.rmdir()
+        for relative in ("Python", "Content/Python", "Config", "Source"):
+            path = COPY / relative
+            if path.is_symlink():
+                path.unlink()
+            elif is_junction(path):
+                path.rmdir()
+            elif path.exists():
+                if not path.resolve().is_relative_to(copy_root):
+                    raise SystemExit(f"Expected a directory inside the benchmark copy: {path}")
+                shutil.rmtree(path)
+        COPY.mkdir(parents=True, exist_ok=True)
         tar.extractall(COPY, filter="data")
     for relative in LINKS:
         link(COPY / relative, Path(os.path.realpath(source / relative)))
     data = COPY / DATA
-    if data.is_junction():
-        data.rmdir()  # the link only, never its target
-    shutil.rmtree(data, ignore_errors=True)
-    shutil.copytree(source / DATA, data,
-                    ignore=lambda folder, names: DATA_SKIP & set(names) if Path(folder) == source / DATA else set())
-    bench = COPY / "Python" / "doombench"
-    shutil.rmtree(bench, ignore_errors=True)
+    shutil.copytree(extracted, data,
+                    ignore=lambda folder, names: DATA_SKIP & set(names) if Path(folder) == extracted else set())
+    bench = COPY / PROJECT_PYTHON / "doombench"
     shutil.copytree(REPO / "bench" / "packaged" / "doombench", bench)
     shutil.copyfile(REPO / "bench" / "python_bench.py", bench / "python_bench.py")
     config = COPY / "Config" / "DefaultUnrealPy.ini"
@@ -105,7 +133,7 @@ def prepare_copy(source: Path, flavor: str) -> None:
     text = text.replace(STARTUP, "StartupModule=doombench:main")
     added = list(FLAVOR_SETTINGS.get(flavor, []))
     if flavor == "typed":
-        modules = sorted(path.stem for path in (COPY / "Python" / "doom").glob("*.py"))
+        modules = sorted(path.stem for path in (COPY / PROJECT_PYTHON / "doom").glob("*.py"))
         added += [f"+NativeAnnotationTyping=doom.{name}" for name in modules if name not in UNTYPED | {"__init__"}]
     text = text.replace(NATIVE, "\n".join([NATIVE, *added]) if added else "")
     config.write_text(text, encoding="utf-8")

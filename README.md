@@ -340,8 +340,10 @@ cannot read a PNG, so `tools/bake.py` measures it the same way and keeps it in t
 ## Requirements
 
 - Unreal Engine 5.8 (Windows), launcher install.
-- A checkout of unrealpy-freedoom next to this one, with the Freedoom data set imported by UE 5.8 (its README,
-  "Import"): its assets must be ones UE 5.8 can load.
+- A checkout of unrealpy-freedoom with the Freedoom data set imported by UE 5.8 (see its README, “Import”).
+  The bake reads the extraction from `Content/Python/unrealpy/doom_local_freedoom1` and the imported assets
+  from `Content/FreedoomLocal`. The tools look for a sibling checkout by default and accept `--source`
+  for a checkout elsewhere.
 - Python 3.11+ for the tools (standard library only).
 - To change the Blueprints: UE 5.9 as well, and Visual Studio (see below).
 
@@ -399,7 +401,7 @@ python tests/smoke.py                # in a Play-In-Editor session of the runnin
 python tests/smoke.py maps           # also load and build every map of the data set (minutes)
 ```
 
-It checks what the Python game's own end-to-end test (`demo()` in `Python/doom/game.py`) checks, as far as the
+It checks what the Python game's own end-to-end test (`demo()` in `Content/Python/unrealpy/doom/game.py`) checks, as far as the
 port goes: the level is built and the marine stands on its floor, the monsters run, pickups, doors, kills,
 monster attacks, barrels and their blast, the exit switch, walk-over lines and lifts, weapon aim, infighting,
 waking up, the menu's lighting row and the lit mode's refusal, every console cheat, crushers and restarting. It
@@ -456,7 +458,7 @@ two packages (UnrealPy's defaults, and Native Modules) and the Blueprints in one
 that differs fails the comparison, so the benchmark is also the parity test of the port. Run it on an idle
 machine: nothing else building, cooking or playing. The Python game is packaged from an unrealpy-freedoom checkout
 (`--source`, the one next to this one by default) whose plugins are UnrealPy's UE 5.8 builds and whose data set
-was imported by UE 5.8.
+was imported by UE 5.8. Use `--package` to rebuild a flavor after updating the source checkout.
 
 ```powershell
 python bench/run_packaged_python.py                               # UnrealPy: packages the first time, then about a minute
@@ -482,9 +484,10 @@ python bench/charts.py                                            # the charts a
   positions, which the engine's movement decides and does not repeat exactly from run to run at that step,
   within 16 map units (they agree to within 6).
 - **The packaged Python game.** A Shipping game runs only its StartupModule (no `-UnrealPyRun`), so
-  `run_packaged_python.py` packages a copy of unrealpy-freedoom in `Saved/pybench` with the package `doombench`
-  (`bench/packaged/doombench` and `bench/python_bench.py`) as its StartupModule, which writes the results to a
-  file and quits. The copy's `Config/DefaultUnrealPy.ini` picks the flavor: no `NativeModules` (UnrealPy still
+  `run_packaged_python.py` archives the committed unrealpy-freedoom checkout into `Saved/pybench` and adds
+  `doombench` under the copy's `Content/Python/unrealpy`. The startup module writes the results to a file and
+  quits. The runner copies the extracted data and links the imported `Content/FreedoomLocal` assets.
+  The copy's `Config/DefaultUnrealPy.ini` picks the flavor: no `NativeModules` (UnrealPy still
   compiles its own `ue` package with Cython, as every package does), or the game's modules and the benchmarks,
   or (`--typed`) all of them and `typing_extensions` with annotation typing. Annotation typing takes an annotation
   at its word (a built-in type means exactly that type; `float` becomes a C double), so it needs annotations that
