@@ -31,7 +31,7 @@ Both games run the same functions on the same inputs, and every result matches (
 otherwise). Every side is a Shipping build: the Python game packaged with UnrealPy's defaults (its modules as
 bytecode) and with **Native Modules** (the same modules compiled with Cython), and the Blueprint game packaged,
 its graphs written the way Blueprints are meant to be written ([Blueprint idioms](#blueprint-idioms)). UnrealPy is
-cogitator's `feat/wasm` at 328b59d, with main's dispatch fast paths. Measured on a laptop with a
+a UE 5.9 development build of [the plugin](https://unrealpy.canestudios.xyz/). Measured on a laptop with a
 13th Gen Intel Core i7-13650HX (14 cores, 20 threads) and 64 GB of DDR5-4800 RAM; nothing is drawn, so no GPU
 takes part. What the numbers say:
 
@@ -312,7 +312,7 @@ ways, the sliders' steps and their values kept in the classic look, the reset) a
 sun, the sky light and the exposure volume (its bias overridden), the sector, panel and thing lights (E1M1: 19
 sector and panel lights, 30 on things), the lit materials on every surface and sprite, a muzzle flash, and after
 the switch to the classic look no light left, the flat materials back and Lumen's methods at 0. It passes on
-this machine (RTX 4060, DirectX 12 SM6, ray tracing tier 1.1) and, but for the screenshots, in an editor without a
+the benchmark laptop (RTX 4060, DirectX 12 SM6, ray tracing tier 1.1) and, but for the screenshots, in an editor without a
 renderer given the same settings. [`docs/screens`](docs/screens) has its shots: `lit-1-game` (the lit look: the
 ceiling lamps light the room, corners fall dark), `lit-2-sliders` (world brightness x3, lights x0.25, +0.5 EV),
 `lit-3-classic` (after the switch: the flat look, as `03-game-firing`) and `lit-4-again`.
@@ -459,7 +459,7 @@ python bench/charts.py                                            # the charts a
   or (`--typed`) all of them and `typing_extensions` with annotation typing. Annotation typing takes an annotation
   at its word (a built-in type means exactly that type; `float` becomes a C double), so it needs annotations that
   hold at run time: the game's did once its sector graphs were annotated `defaultdict` (unrealpy-freedoom
-  6c7d66b), and `typing_extensions` comes from canestudios' fork (`4.16.0+cython.1`), whose 4.16.0 raised at
+  9fdc9a7), and `typing_extensions` comes from canestudios' fork (`4.16.0+cython.1`), whose 4.16.0 raised at
   import. Only `doom.wad` stays untyped: Cython cannot compile its sRGB curve typed. With `BENCH_KEEP_GOING` set,
   `python_bench.py` records the traceback of a benchmark that raises and goes on, which shows every function a
   build breaks in one run.
@@ -558,6 +558,15 @@ overhead is Play-In-Editor; that run is not part of the report.
 
 `tests/smoke.py` wants an editor started the usual way: in one started with `-UseFixedTimeStep`, its
 starting-floor check finds the marine 32 units too high (not investigated).
+
+## Licences and contact
+
+Cane Studios’ Blueprint sources, tools and documentation use the [MIT License](LICENSE). The repository contains
+no game data. The screenshots in [`docs/screens`](docs/screens) show [Freedoom](https://freedoom.github.io/)'s
+artwork, the work of the Freedoom contributors under its [BSD licence](FREEDOOM-COPYING.txt). Unreal Engine and
+UnrealPy keep their own licences.
+
+[contact@canestudios.xyz](mailto:contact@canestudios.xyz)
 
 ## Trademarks
 
