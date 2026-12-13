@@ -4,8 +4,8 @@ The Blueprint twin of [unrealpy-freedoom](https://github.com/canestudios/unrealp
 function by function and with the same names, written as Unreal Engine 5.9 Blueprints instead of Python. It
 exists to measure one thing: how fast the same logic runs in each language.
 
-This branch, `experiment/wasm`, is the UE 5.9 project, where `tools/build.py` generates the Blueprints. `main` is a
-UE 5.8 project whose Blueprint assets are converted from this branch's (`tools/downgrade` on `main`).
+Use `release/1.1` with the [matching Python project](https://github.com/canestudios/unrealpy-freedoom/tree/release/1.1)
+for UE 5.9. The 5.8 project stays on `main` until UnrealPy 1.1 ships. Generate 5.9 assets with `tools/build.py`.
 
 This project is Blueprint-only: no C++ module, no UnrealPy. **It ships no Doom data**; the data set is imported
 in unrealpy-freedoom and brought over (below).
@@ -378,7 +378,7 @@ python tests/smoke.py                # in a Play-In-Editor session of the runnin
 python tests/smoke.py maps           # also load and build every map of the data set (minutes)
 ```
 
-It checks what the Python game's own end-to-end test (`demo()` in `Python/doom/game.py`) checks, as far as the
+It checks what the Python game's own end-to-end test (`demo()` in `Content/Python/unrealpy/doom/game.py`) checks, as far as the
 port goes: the level is built and the marine stands on its floor, the monsters run, pickups, doors, kills,
 monster attacks, barrels and their blast, the exit switch, walk-over lines and lifts, weapon aim, infighting,
 waking up, the menu's lighting row and the lit mode's refusal, every console cheat, crushers and restarting. It

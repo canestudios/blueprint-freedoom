@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Blueprint Transfer",
+	"Description": "Exports Blueprints and structs as text in one engine version and rebuilds them in another (tools/downgrade).",
+	"Category": "Editor",
+	"CreatedBy": "canestudios",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "BlueprintTransfer",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}
